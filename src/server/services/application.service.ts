@@ -3,6 +3,7 @@ import {
   asc,
   desc,
   eq,
+  gte,
   ilike,
   inArray,
   isNotNull,
@@ -27,10 +28,12 @@ import {
   applicationFilterSchema,
   createApplicationSchema,
   moveApplicationSchema,
+  reorderApplicationsSchema,
   updateApplicationSchema,
   type ApplicationFilterInput,
   type CreateApplicationInput,
   type MoveApplicationInput,
+  type ReorderApplicationsInput,
   type UpdateApplicationInput,
 } from "@/lib/validations/application";
 import { parseWithSchema, uuidSchema } from "@/lib/validations/common";
@@ -69,6 +72,8 @@ const SORT_COLUMNS = {
   nextFollowUpDate: jobApplications.nextFollowUpDate,
   priorityRating: jobApplications.priorityRating,
   companyName: jobApplications.companyName,
+  roleTitle: jobApplications.roleTitle,
+  status: jobApplications.status,
 } as const;
 
 function escapeLikePattern(term: string): string {
@@ -121,11 +126,16 @@ function buildFilterConditions(
     conditions.push(eq(jobApplications.workMode, filters.workMode));
   }
 
+  if (filters.minPriority !== undefined) {
+    conditions.push(gte(jobApplications.priorityRating, filters.minPriority));
+  }
+
   if (filters.search && filters.search.length > 0) {
     const pattern = `%${escapeLikePattern(filters.search)}%`;
     const searchCond = or(
       ilike(jobApplications.companyName, pattern),
       ilike(jobApplications.roleTitle, pattern),
+      ilike(jobApplications.location, pattern),
     );
     if (searchCond) {
       conditions.push(searchCond);
@@ -475,6 +485,88 @@ export async function moveApplication(
     }
 
     return updated;
+  });
+}
+
+/**
+ * Persists updated boardOrder (and optional status changes) for multiple applications
+ * in a single transaction, enforcing ownership and SAVED -> APPLIED side effects.
+ */
+export async function reorderApplications(
+  userId: string,
+  rawInput: ReorderApplicationsInput,
+  deps: ServiceDeps = {},
+): Promise<JobApplication[]> {
+  const db = deps.db ?? defaultDb;
+  const input = parseWithSchema(reorderApplicationsSchema, rawInput);
+
+  const uniqueIds = new Set(input.items.map((item) => item.id));
+  if (uniqueIds.size !== input.items.length) {
+    throw new ValidationError("Duplicate application IDs in reorder payload.");
+  }
+
+  return db.transaction(async (tx) => {
+    const ids = input.items.map((item) => item.id);
+    const ownedRows = await tx
+      .select()
+      .from(jobApplications)
+      .where(and(eq(jobApplications.userId, userId), inArray(jobApplications.id, ids)));
+
+    if (ownedRows.length !== ids.length) {
+      throw new NotFoundError("Application not found.");
+    }
+
+    const byId = new Map(ownedRows.map((row) => [row.id, row]));
+    const now = new Date();
+    const updatedRows: JobApplication[] = [];
+
+    for (const item of input.items) {
+      const existing = byId.get(item.id);
+      if (!existing) {
+        throw new NotFoundError("Application not found.");
+      }
+
+      const statusChanged = existing.status !== item.status;
+      const orderChanged = existing.boardOrder !== item.boardOrder;
+      const isMovedTarget = input.movedId === item.id;
+
+      if (!statusChanged && !orderChanged) {
+        updatedRows.push(existing);
+        continue;
+      }
+
+      const resolvedAppliedDate = await applySavedToAppliedTransition(
+        tx,
+        existing,
+        item.status,
+        undefined,
+      );
+
+      const updateValues: Partial<typeof jobApplications.$inferInsert> = {
+        status: item.status,
+        boardOrder: item.boardOrder,
+      };
+
+      if (resolvedAppliedDate !== undefined) {
+        updateValues.appliedDate = resolvedAppliedDate;
+      }
+      if (statusChanged || isMovedTarget) {
+        updateValues.updatedAt = now;
+      }
+
+      const [updated] = await tx
+        .update(jobApplications)
+        .set(updateValues)
+        .where(and(eq(jobApplications.id, item.id), eq(jobApplications.userId, userId)))
+        .returning();
+
+      if (!updated) {
+        throw new NotFoundError("Application not found.");
+      }
+      updatedRows.push(updated);
+    }
+
+    return updatedRows;
   });
 }
 

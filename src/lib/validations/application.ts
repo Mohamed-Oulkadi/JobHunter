@@ -66,6 +66,17 @@ export const moveApplicationSchema = z.object({
   targetOrder: z.number().int().min(0),
 });
 
+export const reorderApplicationItemSchema = z.object({
+  id: uuidSchema,
+  status: applicationStatusSchema,
+  boardOrder: z.number().int().min(0),
+});
+
+export const reorderApplicationsSchema = z.object({
+  movedId: uuidSchema.optional(),
+  items: z.array(reorderApplicationItemSchema).min(1).max(500),
+});
+
 export const applicationSortBySchema = z.enum([
   "boardOrder",
   "updatedAt",
@@ -74,11 +85,14 @@ export const applicationSortBySchema = z.enum([
   "nextFollowUpDate",
   "priorityRating",
   "companyName",
+  "roleTitle",
+  "status",
 ]);
 
 export const applicationFilterSchema = z.object({
   status: z.union([applicationStatusSchema, z.array(applicationStatusSchema)]).optional(),
   workMode: workModeSchema.optional(),
+  minPriority: z.number().int().min(1).max(5).optional(),
   search: z.string().trim().max(200).optional(),
   followUpDueOnly: z.boolean().optional(),
   sortBy: applicationSortBySchema.default("boardOrder"),
@@ -88,4 +102,5 @@ export const applicationFilterSchema = z.object({
 export type CreateApplicationInput = z.input<typeof createApplicationSchema>;
 export type UpdateApplicationInput = z.input<typeof updateApplicationSchema>;
 export type MoveApplicationInput = z.input<typeof moveApplicationSchema>;
+export type ReorderApplicationsInput = z.input<typeof reorderApplicationsSchema>;
 export type ApplicationFilterInput = z.input<typeof applicationFilterSchema>;

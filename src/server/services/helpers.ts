@@ -11,6 +11,10 @@ export function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function currentTimestampMs(): number {
+  return Date.now();
+}
+
 /**
  * Verifies a job application exists and belongs to the authenticated user.
  */
