@@ -6,15 +6,27 @@ import {
   documents,
   jobApplications,
 } from "./applications";
+import {
+  careerProfiles,
+  profileExperiences,
+  profileSkills,
+} from "./profile";
 
 export * from "./auth";
 export * from "./applications";
+export * from "./profile";
 
-export const userRelations = relations(user, ({ many }) => ({
+export const userRelations = relations(user, ({ one, many }) => ({
   sessions: many(session),
   accounts: many(account),
   jobApplications: many(jobApplications),
   documents: many(documents),
+  careerProfile: one(careerProfiles, {
+    fields: [user.id],
+    references: [careerProfiles.userId],
+  }),
+  experiences: many(profileExperiences),
+  skills: many(profileSkills),
 }));
 
 export const sessionRelations = relations(session, ({ one }) => ({
@@ -63,6 +75,27 @@ export const applicationDocumentsRelations = relations(applicationDocuments, ({ 
   document: one(documents, {
     fields: [applicationDocuments.documentId],
     references: [documents.id],
+  }),
+}));
+
+export const careerProfilesRelations = relations(careerProfiles, ({ one }) => ({
+  user: one(user, {
+    fields: [careerProfiles.userId],
+    references: [user.id],
+  }),
+}));
+
+export const profileExperiencesRelations = relations(profileExperiences, ({ one }) => ({
+  user: one(user, {
+    fields: [profileExperiences.userId],
+    references: [user.id],
+  }),
+}));
+
+export const profileSkillsRelations = relations(profileSkills, ({ one }) => ({
+  user: one(user, {
+    fields: [profileSkills.userId],
+    references: [user.id],
   }),
 }));
 

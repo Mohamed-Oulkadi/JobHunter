@@ -3,10 +3,16 @@ import { eq } from "drizzle-orm";
 import { db, pool } from "./index";
 import {
   applicationEvents,
+  careerProfiles,
   jobApplications,
+  profileExperiences,
+  profileSkills,
   user,
   type ApplicationEventType,
   type ApplicationStatus,
+  type ProfileEntryType,
+  type SkillCategory,
+  type SkillProficiency,
   type WorkMode,
 } from "./schema";
 import { auth } from "@/lib/auth";
@@ -27,12 +33,31 @@ interface SeedApplicationSpec {
   nextFollowUpDate: string | null;
   notes: string;
   boardOrder: number;
+  updatedDaysAgo?: number;
   events: Array<{
     eventType: ApplicationEventType;
     title: string;
     details: string;
     daysAgo: number;
   }>;
+}
+
+interface SeedExperienceSpec {
+  entryType: ProfileEntryType;
+  title: string;
+  organization: string;
+  location: string;
+  startDate: string;
+  endDate: string | null;
+  isCurrent: boolean;
+  bullets: string[];
+  skillsUsed: string[];
+}
+
+interface SeedSkillSpec {
+  name: string;
+  category: SkillCategory;
+  proficiency: SkillProficiency;
 }
 
 function isoDateDaysFromToday(offsetDays: number): string {
@@ -147,6 +172,33 @@ function buildSeedApplications(): SeedApplicationSpec[] {
           title: "Application submitted",
           details: "Applied directly with PostgreSQL infrastructure portfolio.",
           daysAgo: 10,
+        },
+      ],
+    },
+    {
+      companyName: "Sentry",
+      roleTitle: "Senior Platform Engineer, Ingestion Pipeline",
+      status: "APPLIED",
+      workMode: "HYBRID",
+      location: "San Francisco, CA",
+      salaryMin: 185000,
+      salaryMax: 235000,
+      currency: "USD",
+      jobUrl: "https://sentry.io/careers/senior-platform-engineer",
+      jobDescriptionSnapshot:
+        "Build resilient event ingestion queues, ClickHouse/PostgreSQL storage tiers, and high-volume Python/TypeScript telemetry services.",
+      priorityRating: 4,
+      appliedDate: isoDateDaysFromToday(-18),
+      nextFollowUpDate: null,
+      notes: "Applied 18 days ago with no follow-up scheduled yet — stale outreach candidate.",
+      boardOrder: 2,
+      updatedDaysAgo: 18,
+      events: [
+        {
+          eventType: "APPLIED",
+          title: "Application submitted",
+          details: "Applied directly via Sentry careers portal.",
+          daysAgo: 18,
         },
       ],
     },
@@ -400,6 +452,176 @@ async function ensureDemoUser(): Promise<string> {
   return created.user.id;
 }
 
+function buildSeedExperiences(): SeedExperienceSpec[] {
+  return [
+    {
+      entryType: "WORK",
+      title: "Senior Software Engineer",
+      organization: "Northstar Cloud",
+      location: "San Francisco, CA",
+      startDate: "2023-03-01",
+      endDate: null,
+      isCurrent: true,
+      bullets: [
+        "Architected multi-tenant Next.js 16 and TypeScript customer control planes serving 40k+ weekly active engineering users.",
+        "Optimized PostgreSQL 16 indexing and connection pooling, cutting p95 billing webhook latency by 58% under peak bursts.",
+        "Built idempotent job orchestration queues backed by Redis and Docker containers with zero duplicate ledger mutations.",
+      ],
+      skillsUsed: ["TypeScript", "Next.js", "PostgreSQL", "Node.js", "Redis", "Docker"],
+    },
+    {
+      entryType: "WORK",
+      title: "Backend Software Engineer",
+      organization: "Harbor Payments",
+      location: "New York, NY",
+      startDate: "2020-07-01",
+      endDate: "2023-02-15",
+      isCurrent: false,
+      bullets: [
+        "Designed Go and Python settlement workers processing $180M+ annualized merchant payouts with transactional guarantees.",
+        "Led zero-downtime Drizzle/SQL schema migrations and automated integration test harnesses across AWS ECS services.",
+      ],
+      skillsUsed: ["Go", "Python", "PostgreSQL", "Kubernetes", "AWS"],
+    },
+    {
+      entryType: "PROJECT",
+      title: "JobHunter — Career CRM & Tailoring Studio",
+      organization: "Full-Stack TypeScript Application",
+      location: "Remote",
+      startDate: "2025-11-01",
+      endDate: null,
+      isCurrent: true,
+      bullets: [
+        "Implemented strict userId-scoped Drizzle ORM services, Better Auth authentication, Kanban drag-and-drop workflows, and PDF attachment streaming.",
+        "Added Playwright and Vitest verification suites covering multi-tenant authorization, CSV export formula-injection safety, and status transition side effects.",
+      ],
+      skillsUsed: ["Next.js", "TypeScript", "React", "Drizzle ORM", "Tailwind CSS", "PostgreSQL"],
+    },
+    {
+      entryType: "PROJECT",
+      title: "StreamPulse — Distributed Webhook Relay",
+      organization: "Open Source Infrastructure Project",
+      location: "Remote",
+      startDate: "2024-06-01",
+      endDate: "2024-11-01",
+      isCurrent: false,
+      bullets: [
+        "Built exponential-backoff delivery workers in Go with dead-letter inspection queues and pgvector similarity clustering for failure triage.",
+        "Packaged multi-stage Docker deployments with reproducible local PostgreSQL and Redis compose profiles.",
+      ],
+      skillsUsed: ["Go", "Docker", "Redis", "PostgreSQL", "pgvector"],
+    },
+  ];
+}
+
+function buildSeedSkills(): SeedSkillSpec[] {
+  return [
+    { name: "TypeScript", category: "BACKEND", proficiency: "CORE" },
+    { name: "Node.js", category: "BACKEND", proficiency: "CORE" },
+    { name: "Go", category: "BACKEND", proficiency: "CORE" },
+    { name: "Python", category: "BACKEND", proficiency: "FAMILIAR" },
+    { name: "React", category: "FRONTEND", proficiency: "CORE" },
+    { name: "Next.js", category: "FRONTEND", proficiency: "CORE" },
+    { name: "Tailwind CSS", category: "FRONTEND", proficiency: "CORE" },
+    { name: "PostgreSQL", category: "DATABASE", proficiency: "CORE" },
+    { name: "Drizzle ORM", category: "DATABASE", proficiency: "CORE" },
+    { name: "Redis", category: "DATABASE", proficiency: "FAMILIAR" },
+    { name: "Docker", category: "DEVOPS_CLOUD", proficiency: "CORE" },
+    { name: "AWS", category: "DEVOPS_CLOUD", proficiency: "FAMILIAR" },
+    { name: "Kubernetes", category: "DEVOPS_CLOUD", proficiency: "FAMILIAR" },
+    { name: "OpenAI API", category: "AI_DATA", proficiency: "FAMILIAR" },
+    { name: "pgvector", category: "AI_DATA", proficiency: "FAMILIAR" },
+  ];
+}
+
+async function seedCareerProfileData(demoUserId: string): Promise<void> {
+  const [existingProfile] = await db
+    .select({ id: careerProfiles.id })
+    .from(careerProfiles)
+    .where(eq(careerProfiles.userId, demoUserId))
+    .limit(1);
+
+  if (!existingProfile) {
+    await db.insert(careerProfiles).values({
+      userId: demoUserId,
+      headline: "Senior Full-Stack & Backend Software Engineer",
+      summary:
+        "Software engineer with 6+ years building fault-tolerant distributed backends, PostgreSQL data platforms, and crisp React/Next.js product interfaces.",
+      targetRoles: [
+        "Senior Backend Engineer",
+        "Senior Full-Stack Engineer",
+        "Platform Engineer",
+      ],
+      location: "San Francisco, CA (Hybrid / Remote)",
+      linkedinUrl: "https://linkedin.com/in/demo-candidate",
+      githubUrl: "https://github.com/demo-candidate",
+      portfolioUrl: "https://demo-candidate.dev",
+    });
+  }
+
+  const existingExperiences = await db
+    .select({
+      entryType: profileExperiences.entryType,
+      title: profileExperiences.title,
+      organization: profileExperiences.organization,
+    })
+    .from(profileExperiences)
+    .where(eq(profileExperiences.userId, demoUserId));
+
+  const existingExpKeys = new Set(
+    existingExperiences.map(
+      (exp) => `${exp.entryType}::${exp.title}::${exp.organization ?? ""}`,
+    ),
+  );
+
+  const experienceSpecs = buildSeedExperiences();
+  let nextSortOrder = existingExperiences.length;
+  for (const spec of experienceSpecs) {
+    const key = `${spec.entryType}::${spec.title}::${spec.organization}`;
+    if (existingExpKeys.has(key)) {
+      continue;
+    }
+    await db.insert(profileExperiences).values({
+      userId: demoUserId,
+      entryType: spec.entryType,
+      title: spec.title,
+      organization: spec.organization,
+      location: spec.location,
+      startDate: spec.startDate,
+      endDate: spec.endDate,
+      isCurrent: spec.isCurrent,
+      bullets: spec.bullets,
+      skillsUsed: spec.skillsUsed,
+      sortOrder: nextSortOrder,
+    });
+    nextSortOrder += 1;
+  }
+
+  const existingSkills = await db
+    .select({ name: profileSkills.name })
+    .from(profileSkills)
+    .where(eq(profileSkills.userId, demoUserId));
+
+  const existingSkillNames = new Set(
+    existingSkills.map((skill) => skill.name.toLowerCase()),
+  );
+
+  const skillsToInsert = buildSeedSkills().filter(
+    (skill) => !existingSkillNames.has(skill.name.toLowerCase()),
+  );
+
+  if (skillsToInsert.length > 0) {
+    await db.insert(profileSkills).values(
+      skillsToInsert.map((skill) => ({
+        userId: demoUserId,
+        name: skill.name,
+        category: skill.category,
+        proficiency: skill.proficiency,
+      })),
+    );
+  }
+}
+
 async function seed(): Promise<void> {
   const demoUserId = await ensureDemoUser();
 
@@ -444,6 +666,9 @@ async function seed(): Promise<void> {
           nextFollowUpDate: spec.nextFollowUpDate,
           notes: spec.notes,
           boardOrder: spec.boardOrder,
+          ...(spec.updatedDaysAgo
+            ? { updatedAt: dateDaysAgo(spec.updatedDaysAgo) }
+            : {}),
         })
         .returning({ id: jobApplications.id });
 
@@ -463,8 +688,10 @@ async function seed(): Promise<void> {
     insertedCount += 1;
   }
 
+  await seedCareerProfileData(demoUserId);
+
   console.log(
-    `Seed complete for ${DEMO_EMAIL} (userId=${demoUserId}): inserted ${insertedCount} new application(s), skipped ${specs.length - insertedCount} existing.`,
+    `Seed complete for ${DEMO_EMAIL} (userId=${demoUserId}): inserted ${insertedCount} new application(s), skipped ${specs.length - insertedCount} existing; synced master career profile.`,
   );
 }
 

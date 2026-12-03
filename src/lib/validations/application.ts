@@ -1,14 +1,16 @@
 import { z } from "zod";
 import { APPLICATION_STATUSES, WORK_MODES } from "@/db/schema";
-import { httpUrlSchema, isoDateSchema, uuidSchema } from "./common";
+import {
+  isoDateSchema,
+  optionalHttpUrlSchema,
+  optionalTrimmedTextSchema,
+  uuidSchema,
+} from "./common";
 
 export const applicationStatusSchema = z.enum(APPLICATION_STATUSES);
 export const workModeSchema = z.enum(WORK_MODES);
 
-const optionalUrlField = z
-  .union([httpUrlSchema, z.literal(""), z.null()])
-  .optional()
-  .transform((val) => (val === "" ? null : val));
+const optionalUrlField = optionalHttpUrlSchema;
 
 const applicationBaseFields = {
   companyName: z.string().trim().min(1, "Company name is required").max(200),
@@ -100,8 +102,15 @@ export const applicationFilterSchema = z.object({
   sortOrder: z.enum(["asc", "desc"]).default("asc"),
 });
 
+export const logFollowUpSchema = z.object({
+  applicationId: uuidSchema,
+  note: optionalTrimmedTextSchema(2000),
+  snoozeDays: z.number().int().min(1).max(90).default(7),
+});
+
 export type CreateApplicationInput = z.input<typeof createApplicationSchema>;
 export type UpdateApplicationInput = z.input<typeof updateApplicationSchema>;
 export type MoveApplicationInput = z.input<typeof moveApplicationSchema>;
 export type ReorderApplicationsInput = z.input<typeof reorderApplicationsSchema>;
 export type ApplicationFilterInput = z.input<typeof applicationFilterSchema>;
+export type LogFollowUpInput = z.input<typeof logFollowUpSchema>;

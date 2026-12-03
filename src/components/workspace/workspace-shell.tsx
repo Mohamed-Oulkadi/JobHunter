@@ -26,6 +26,12 @@ import {
   reorderApplicationsAction,
   updateApplicationStatusAction,
 } from "@/app/(workspace)/actions";
+import {
+  logFollowUpAction,
+  markGhostedAction,
+} from "@/app/(workspace)/actions";
+import type { ActionableFollowUpItem } from "@/server/services/application.service";
+import { FollowUpQueue } from "@/components/workspace/follow-up-queue";
 import { KpiBar } from "@/components/workspace/kpi-bar";
 import { WorkspaceToolbar } from "@/components/workspace/workspace-toolbar";
 import {
@@ -104,6 +110,7 @@ function parseFiltersFromSearchParams(
 interface WorkspaceShellProps {
   initialApplications: JobApplication[];
   metrics: DashboardMetrics;
+  actionableFollowUps: ActionableFollowUpItem[];
   todayIso: string;
   referenceNowMs: number;
   resolvedAppId: string | null;
@@ -114,12 +121,16 @@ interface WorkspaceShellProps {
 export function WorkspaceShell({
   initialApplications,
   metrics,
+  actionableFollowUps,
   todayIso,
   referenceNowMs,
   resolvedAppId,
   selectedApplication,
   userDocuments,
 }: WorkspaceShellProps) {
+  const [followUpQueueOpen, setFollowUpQueueOpen] = useState(
+    actionableFollowUps.length > 0,
+  );
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -420,9 +431,88 @@ export function WorkspaceShell({
     filters.workMode !== "ALL" ||
     filters.minPriority !== null;
 
+  const visibleFollowUps = useMemo(() => {
+    const appMap = new Map(applications.map((app) => [app.id, app]));
+    return actionableFollowUps.filter((item) => {
+      const current = appMap.get(item.application.id) ?? item.application;
+      if (
+        current.status === "SAVED" ||
+        current.status === "OFFER" ||
+        current.status === "REJECTED" ||
+        current.status === "GHOSTED"
+      ) {
+        return false;
+      }
+      if (current.nextFollowUpDate !== null && current.nextFollowUpDate > todayIso) {
+        return false;
+      }
+      return true;
+    });
+  }, [actionableFollowUps, applications, todayIso]);
+
+  const staleFollowUpsCount = useMemo(
+    () => visibleFollowUps.filter((item) => item.reason === "STALE").length,
+    [visibleFollowUps],
+  );
+
+  const handleLogFollowUp = useCallback(
+    async (applicationId: string, note?: string | null) => {
+      const result = await logFollowUpAction(applicationId, note);
+      if (!result.success) {
+        toast.error(result.error);
+        return;
+      }
+      setApplications((prev) =>
+        prev.map((app) =>
+          app.id === result.data.application.id ? result.data.application : app,
+        ),
+      );
+      toast.success(
+        `Follow-up logged for ${result.data.application.companyName}. Next reminder set to ${result.data.application.nextFollowUpDate}.`,
+      );
+      router.refresh();
+    },
+    [router],
+  );
+
+  const handleMarkGhosted = useCallback(
+    async (applicationId: string) => {
+      const result = await markGhostedAction(applicationId);
+      if (!result.success) {
+        toast.error(result.error);
+        return;
+      }
+      setApplications((prev) =>
+        prev.map((app) =>
+          app.id === result.data.application.id ? result.data.application : app,
+        ),
+      );
+      toast.success(
+        `Marked ${result.data.application.companyName} as Ghosted.`,
+      );
+      router.refresh();
+    },
+    [router],
+  );
+
   return (
     <div className="space-y-5">
-      <KpiBar metrics={metrics} />
+      <KpiBar
+        metrics={metrics}
+        staleCount={staleFollowUpsCount}
+        isFollowUpQueueOpen={followUpQueueOpen}
+        onFollowUpClick={() => {
+          setFollowUpQueueOpen((prev) => !prev);
+        }}
+      />
+      <FollowUpQueue
+        items={visibleFollowUps}
+        isOpen={followUpQueueOpen}
+        onToggleOpen={() => setFollowUpQueueOpen((prev) => !prev)}
+        onOpenApplication={handleSelectApplication}
+        onLogFollowUp={handleLogFollowUp}
+        onMarkGhosted={handleMarkGhosted}
+      />
 
       <WorkspaceToolbar
         searchInput={searchInput}

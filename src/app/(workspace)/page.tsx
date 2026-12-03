@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { requireSession } from "@/lib/session";
 import { uuidSchema } from "@/lib/validations/common";
 import {
+  getActionableFollowUps,
   getApplicationById,
   listApplications,
 } from "@/server/services/application.service";
@@ -46,24 +47,31 @@ export default async function WorkspaceHomePage({
   const todayIso = todayIsoDate();
   const referenceNowMs = currentTimestampMs();
 
-  const [metrics, applications, userDocuments, selectedApplication] =
-    await Promise.all([
-      getDashboardMetrics(session.user.id, todayIso),
-      listApplications(session.user.id, {
-        sortBy: "boardOrder",
-        sortOrder: "asc",
-      }),
-      listDocuments(session.user.id),
-      validAppId
-        ? getApplicationById(session.user.id, validAppId)
-        : Promise.resolve(null),
-    ]);
+  const [
+    metrics,
+    applications,
+    userDocuments,
+    selectedApplication,
+    actionableFollowUps,
+  ] = await Promise.all([
+    getDashboardMetrics(session.user.id, todayIso),
+    listApplications(session.user.id, {
+      sortBy: "boardOrder",
+      sortOrder: "asc",
+    }),
+    listDocuments(session.user.id),
+    validAppId
+      ? getApplicationById(session.user.id, validAppId)
+      : Promise.resolve(null),
+    getActionableFollowUps(session.user.id, todayIso),
+  ]);
 
   return (
     <Suspense fallback={<WorkspaceLoadingFallback />}>
       <WorkspaceShell
         initialApplications={applications}
         metrics={metrics}
+        actionableFollowUps={actionableFollowUps}
         todayIso={todayIso}
         referenceNowMs={referenceNowMs}
         resolvedAppId={rawAppId}

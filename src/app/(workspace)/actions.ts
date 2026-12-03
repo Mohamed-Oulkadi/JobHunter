@@ -12,6 +12,7 @@ import {
   createApplicationSchema,
   moveApplicationSchema,
   reorderApplicationsSchema,
+  logFollowUpSchema,
   updateApplicationSchema,
   type CreateApplicationInput,
   type MoveApplicationInput,
@@ -28,9 +29,12 @@ import {
 import {
   createApplication,
   deleteApplication,
+  logFollowUpAndSnooze,
+  markApplicationGhosted,
   moveApplication,
   reorderApplications,
   updateApplication,
+  type FollowUpMutationResult,
 } from "@/server/services/application.service";
 import {
   createEvent,
@@ -259,6 +263,63 @@ export async function deleteEventAction(
     await deleteEvent(session.user.id, parsedId.data);
     revalidatePath("/");
     return { success: true, data: { id: parsedId.data } };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Logs a FOLLOW_UP timeline event and snoozes nextFollowUpDate by +7 days atomically.
+ */
+export async function logFollowUpAction(
+  applicationId: string,
+  note?: string | null,
+): Promise<ActionResult<FollowUpMutationResult>> {
+  const session = await requireSession();
+  const parsed = logFollowUpSchema.safeParse({
+    applicationId,
+    note,
+    snoozeDays: 7,
+  });
+
+  if (!parsed.success) {
+    return {
+      success: false,
+      ...formatZodFailure(parsed.error),
+    };
+  }
+
+  try {
+    const result = await logFollowUpAndSnooze(
+      session.user.id,
+      parsed.data.applicationId,
+      parsed.data.note,
+      parsed.data.snoozeDays,
+    );
+    revalidatePath("/");
+    return { success: true, data: result };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Marks an application as GHOSTED, clears nextFollowUpDate, and logs an automated note.
+ */
+export async function markGhostedAction(
+  applicationId: string,
+): Promise<ActionResult<FollowUpMutationResult>> {
+  const session = await requireSession();
+  const parsedId = uuidSchema.safeParse(applicationId);
+
+  if (!parsedId.success) {
+    return { success: false, error: "Invalid application ID." };
+  }
+
+  try {
+    const result = await markApplicationGhosted(session.user.id, parsedId.data);
+    revalidatePath("/");
+    return { success: true, data: result };
   } catch (error) {
     return handleActionError(error, "workspace/actions");
   }

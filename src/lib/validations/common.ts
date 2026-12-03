@@ -25,6 +25,32 @@ export const httpUrlSchema = z.string().trim().refine((val) => {
   }
 }, "Must be a valid http or https URL");
 
+export const optionalHttpUrlSchema = z
+  .union([httpUrlSchema, z.literal(""), z.null()])
+  .optional()
+  .transform((val) => (val === "" ? null : val));
+
+export const optionalIsoDateSchema = z
+  .union([isoDateSchema, z.literal(""), z.null()])
+  .optional()
+  .transform((val) => (val === "" ? null : val));
+
+export function optionalTrimmedTextSchema(maxLength: number) {
+  return z
+    .union([z.string(), z.null()])
+    .optional()
+    .transform((val) => {
+      if (val === undefined) return undefined;
+      if (val === null) return null;
+      const trimmed = val.trim();
+      return trimmed === "" ? null : trimmed;
+    })
+    .refine(
+      (val) => val === undefined || val === null || val.length <= maxLength,
+      `Must be at most ${maxLength} characters`,
+    );
+}
+
 /**
  * Parses unknown input with a Zod schema and throws ValidationError on failure.
  */

@@ -18,7 +18,7 @@ scripts/
 └── migrate.mjs                   # Container-safe Drizzle SQL migration runner
 
 src/
-├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /documents
+├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /documents, /profile
 ├── app/                          # Route handlers, layouts, pages, Server Actions
 │   ├── api/
 │   │   ├── auth/[...all]/        # Better Auth HTTP handler
@@ -28,15 +28,19 @@ src/
 │   │       └── [id]/             # GET authenticated PDF streaming (?download=1 optional)
 │   ├── (auth)/                   # Public auth routes (/login, /register)
 │   └── (workspace)/              # Authenticated routes & Server Actions
-│       ├── actions.ts            # Application & timeline event Server Actions
-│       ├── page.tsx              # Pipeline dashboard (KPI bar, Kanban/Table, Drawer)
-│       └── documents/
-│           ├── actions.ts        # Document rename, delete, attach, detach actions
-│           └── page.tsx          # Reusable PDF Document Library (/documents)
+│       ├── actions.ts            # Application, timeline event, and follow-up/ghosted Server Actions
+│       ├── page.tsx              # Pipeline dashboard (KPI bar, Needs Attention queue, Kanban/Table, Drawer)
+│       ├── documents/
+│       │   ├── actions.ts        # Document rename, delete, attach, detach actions
+│       │   └── page.tsx          # Reusable PDF Document Library (/documents)
+│       └── profile/
+│           ├── actions.ts        # Master career profile, experience, and skills Server Actions
+│           └── page.tsx          # Master Career Profile workspace (/profile)
 ├── components/
 │   ├── ui/                       # Presentational Radix + Tailwind primitives (Sheet, Dialog, Tabs, etc.)
 │   ├── documents/                # Shared PDF upload form, PDF preview modal, Document Library client
-│   └── workspace/                # KPI bar, toolbar, Kanban board, table, Quick-Create modal, Detail Drawer
+│   ├── profile/                  # Master Career Profile header, Skills Matrix, Experience & Projects timeline
+│   └── workspace/                # KPI bar, Needs Attention follow-up queue, toolbar, Kanban board, table, Quick-Create modal, Detail Drawer
 ├── db/
 │   ├── index.ts                  # Singleton pg.Pool + Drizzle instance
 │   ├── seed.ts                   # Idempotent development seed script
@@ -49,12 +53,13 @@ src/
 │   ├── auth.ts                   # Better Auth server instance
 │   ├── auth-client.ts            # Better Auth React client SDK
 │   ├── session.ts                # getOptionalSession(), requireSession(), requireAuthUser()
+│   ├── profile/constants.ts      # Experience entry type & skill category/proficiency UI metadata
 │   ├── workspace/constants.ts    # Status/event/doc metadata, filtering, sorting, CSV URL builders
-│   └── validations/              # Shared Zod input/filter validation schemas
+│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, etc.)
 └── server/
     ├── errors.ts                 # Typed domain errors (NotFoundError, ValidationError, UnauthorizedError)
     ├── storage/                  # StorageProvider interface + LocalStorageProvider
-    └── services/                 # Pure server-side business logic & user-scoped DB queries
+    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`)
 ```
 
 **Call Flow Rule:**
@@ -70,7 +75,7 @@ src/
 - `account` (`id: text PK`, `account_id`, `provider_id`, `user_id -> user.id CASCADE`, OAuth tokens, `password`, `created_at`, `updated_at`)
 - `verification` (`id: text PK`, `identifier`, `value`, `expires_at`, `created_at`, `updated_at`)
 
-### Domain Tables (`src/db/schema/applications.ts`)
+### Domain Tables (`src/db/schema/applications.ts` & `src/db/schema/profile.ts`)
 - `job_applications` (`id: uuid PK`, `user_id -> user.id CASCADE`, `company_name`, `role_title`, `status`, `work_mode`, `location`, `salary_min`, `salary_max`, `currency`, `job_url`, `job_description_snapshot`, `priority_rating`, `applied_date`, `next_follow_up_date`, `notes`, `board_order`, `created_at`, `updated_at`)
   - Indexes: `user_id`, `status`, composite `(user_id, status, board_order)`
 - `application_events` (`id: uuid PK`, `application_id -> job_applications.id CASCADE`, `event_type`, `title`, `details`, `event_date`, `created_at`)
@@ -79,13 +84,18 @@ src/
   - Indexes: `user_id`
 - `application_documents` (`application_id -> job_applications.id CASCADE`, `document_id -> documents.id CASCADE`, composite PK `(application_id, document_id)`)
   - Indexes: `document_id`
+- `career_profiles` (`id: uuid PK`, `user_id unique -> user.id CASCADE`, `headline`, `summary`, `target_roles jsonb`, `location`, `linkedin_url`, `github_url`, `portfolio_url`, `updated_at`)
+- `profile_experiences` (`id: uuid PK`, `user_id -> user.id CASCADE`, `entry_type`, `title`, `organization`, `location`, `start_date`, `end_date`, `is_current`, `bullets jsonb`, `skills_used jsonb`, `sort_order`, `created_at`)
+  - Indexes: `user_id`, composite `(user_id, sort_order)`
+- `profile_skills` (`id: uuid PK`, `user_id -> user.id CASCADE`, `name`, `category`, `proficiency`)
+  - Indexes: `user_id`, functional unique `(user_id, lower(name))`
 
 ---
 
 ## 4. Security, Streaming & Export Boundaries
 
 1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` (Pages/Server Actions) or `requireAuthUser()` (Route Handlers returning HTTP `401` JSON). Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` (`404`) on mutations to avoid leaking resource existence.
-2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/` and `/documents` to `/login`. All protected Server Components, Server Actions, and Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`.
+2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/`, `/documents`, and `/profile` to `/login`. All protected Server Components, Server Actions, and Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`.
 3. **File Upload & Streaming Security:** `document.service.ts` enforces `application/pdf` MIME type, exact `%PDF-` magic bytes at offset 0, and a strict `5 * 1024 * 1024` byte (5 MB) limit prior to writing to disk. `LocalStorageProvider` generates UUID storage keys under `STORAGE_LOCAL_DIR` (`./uploads` or `/app/uploads`, never inside `public/`) and rejects path traversal. `GET /api/documents/[id]` verifies ownership and streams with `Content-Type: application/pdf`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and sanitized `Content-Disposition` (`inline` or `attachment` when `?download=1`).
 4. **CSV Export Safety:** `GET /api/applications/export` honors active pipeline filters (`q`, `status`, `workMode`, `minPriority`, `showClosed`) and linked document labels, escaping cells per RFC 4180 and prefixing string values starting with `=`, `+`, `-`, `@`, tab, or CR with `'` (`src/lib/csv.ts`) to prevent spreadsheet formula injection.
 
@@ -106,3 +116,16 @@ src/
 - **Interviews in Progress:** Applications with `status` in `['SCREENING', 'TECHNICAL_INTERVIEW', 'FINAL_ROUND']`.
 - **Follow-Ups Due:** Applications with `nextFollowUpDate <= today` (ISO `YYYY-MM-DD`) and `status` NOT in `['REJECTED', 'GHOSTED', 'OFFER']`.
 - **Response Rate %:** `totalSubmitted === 0 ? 0 : Math.round((respondedCount / totalSubmitted) * 100)`, where `totalSubmitted` excludes `SAVED` and `respondedCount` counts `['SCREENING', 'TECHNICAL_INTERVIEW', 'FINAL_ROUND', 'OFFER', 'REJECTED']`.
+
+### Smart Follow-Up & Stale Engine (`application.service.ts`)
+- **Actionable Queue (`getActionableFollowUps`):** Evaluates post-submission stages `['APPLIED', 'SCREENING', 'TECHNICAL_INTERVIEW', 'FINAL_ROUND']` (excluding `SAVED`, `OFFER`, `REJECTED`, `GHOSTED`) and surfaces:
+  - `OVERDUE`: `nextFollowUpDate < today`
+  - `DUE_TODAY`: `nextFollowUpDate === today`
+  - `STALE`: `nextFollowUpDate IS NULL` and `APPLIED` > 14 days since `appliedDate` (fallback `updatedAt`), or `SCREENING`/`TECHNICAL_INTERVIEW`/`FINAL_ROUND` > 10 days since `updatedAt`
+- **Log Follow-Up (+7d) (`logFollowUpAndSnooze`):** Atomically inserts a `FOLLOW_UP` event into `application_events` and advances `nextFollowUpDate` to `today + 7 days`.
+- **Mark Ghosted (`markApplicationGhosted`):** Atomically moves status to `GHOSTED` (re-compacting `boardOrder` across source/destination columns), clears `nextFollowUpDate`, and logs a `NOTE` event (`"Marked as ghosted after no response"`).
+
+### Master Career Profile (`profile.service.ts`)
+- **Single Profile Header (`career_profiles`):** One record per `user_id` updated atomically via `ON CONFLICT (user_id)`.
+- **Skill Deduplication (`profile_skills`):** Comma/newline bulk imports deduplicate case-insensitively both within the request and against PostgreSQL via `(user_id, lower(name))` unique index.
+- **Experience Timeline (`profile_experiences`):** Supports `WORK`, `PROJECT`, and `EDUCATION` entries with contiguous `sort_order` maintenance on reorder and delete.

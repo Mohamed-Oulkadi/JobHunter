@@ -27,6 +27,7 @@ import {
 import {
   applicationFilterSchema,
   createApplicationSchema,
+  logFollowUpSchema,
   moveApplicationSchema,
   reorderApplicationsSchema,
   updateApplicationSchema,
@@ -36,9 +37,27 @@ import {
   type ReorderApplicationsInput,
   type UpdateApplicationInput,
 } from "@/lib/validations/application";
-import { parseWithSchema, uuidSchema } from "@/lib/validations/common";
+import {
+  isoDateSchema,
+  parseWithSchema,
+  uuidSchema,
+} from "@/lib/validations/common";
 import { NotFoundError, ValidationError } from "@/server/errors";
 import { assertApplicationOwned, todayIsoDate, type ServiceDeps } from "./helpers";
+
+export type ActionableFollowUpReason = "OVERDUE" | "DUE_TODAY" | "STALE";
+
+export interface ActionableFollowUpItem {
+  application: JobApplication;
+  reason: ActionableFollowUpReason;
+  daysSinceActivity: number;
+  daysOverdue: number | null;
+}
+
+export interface FollowUpMutationResult {
+  application: JobApplication;
+  event: ApplicationEvent | null;
+}
 
 export type ApplicationDetail = JobApplication & {
   events: ApplicationEvent[];
@@ -652,4 +671,291 @@ export async function getApplicationsForCsvExport(
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }));
+}
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const APPLIED_STALE_AFTER_DAYS = 14;
+const INTERVIEW_STALE_AFTER_DAYS = 10;
+
+const FOLLOW_UP_ACTIVE_STATUSES: ApplicationStatus[] = [
+  "APPLIED",
+  "SCREENING",
+  "TECHNICAL_INTERVIEW",
+  "FINAL_ROUND",
+];
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const date = new Date(`${isoDate}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function diffIsoCalendarDays(laterIso: string, earlierIso: string): number {
+  const laterMs = Date.parse(`${laterIso}T00:00:00.000Z`);
+  const earlierMs = Date.parse(`${earlierIso}T00:00:00.000Z`);
+  return Math.round((laterMs - earlierMs) / MS_PER_DAY);
+}
+
+const REASON_SORT_RANK: Record<ActionableFollowUpReason, number> = {
+  OVERDUE: 0,
+  DUE_TODAY: 1,
+  STALE: 2,
+};
+
+/**
+ * Returns applications requiring outreach: scheduled follow-ups overdue/due today,
+ * or stale post-submission applications with no scheduled follow-up date.
+ */
+export async function getActionableFollowUps(
+  userId: string,
+  asOfDate?: string,
+  deps: ServiceDeps = {},
+): Promise<ActionableFollowUpItem[]> {
+  const db = deps.db ?? defaultDb;
+  const today =
+    asOfDate !== undefined ? parseWithSchema(isoDateSchema, asOfDate) : todayIsoDate();
+
+  const rows = await db
+    .select()
+    .from(jobApplications)
+    .where(
+      and(
+        eq(jobApplications.userId, userId),
+        inArray(jobApplications.status, FOLLOW_UP_ACTIVE_STATUSES),
+      ),
+    );
+
+  const items: ActionableFollowUpItem[] = [];
+
+  for (const app of rows) {
+    const updatedIso = app.updatedAt.toISOString().slice(0, 10);
+    const activityAnchorIso =
+      app.status === "APPLIED" ? (app.appliedDate ?? updatedIso) : updatedIso;
+    const daysSinceActivity = Math.max(
+      0,
+      diffIsoCalendarDays(today, activityAnchorIso),
+    );
+
+    if (app.nextFollowUpDate !== null) {
+      if (app.nextFollowUpDate < today) {
+        items.push({
+          application: app,
+          reason: "OVERDUE",
+          daysSinceActivity,
+          daysOverdue: Math.max(1, diffIsoCalendarDays(today, app.nextFollowUpDate)),
+        });
+      } else if (app.nextFollowUpDate === today) {
+        items.push({
+          application: app,
+          reason: "DUE_TODAY",
+          daysSinceActivity,
+          daysOverdue: 0,
+        });
+      }
+      continue;
+    }
+
+    const staleThreshold =
+      app.status === "APPLIED"
+        ? APPLIED_STALE_AFTER_DAYS
+        : INTERVIEW_STALE_AFTER_DAYS;
+
+    if (daysSinceActivity > staleThreshold) {
+      items.push({
+        application: app,
+        reason: "STALE",
+        daysSinceActivity,
+        daysOverdue: null,
+      });
+    }
+  }
+
+  items.sort((a, b) => {
+    const rankDiff = REASON_SORT_RANK[a.reason] - REASON_SORT_RANK[b.reason];
+    if (rankDiff !== 0) return rankDiff;
+
+    if (a.reason === "OVERDUE" && b.reason === "OVERDUE") {
+      const overdueDiff = (b.daysOverdue ?? 0) - (a.daysOverdue ?? 0);
+      if (overdueDiff !== 0) return overdueDiff;
+    }
+
+    const inactiveDiff = b.daysSinceActivity - a.daysSinceActivity;
+    if (inactiveDiff !== 0) return inactiveDiff;
+
+    const priorityDiff = b.application.priorityRating - a.application.priorityRating;
+    if (priorityDiff !== 0) return priorityDiff;
+
+    return a.application.companyName.localeCompare(b.application.companyName);
+  });
+
+  return items;
+}
+
+/**
+ * Atomically logs a FOLLOW_UP timeline event and advances nextFollowUpDate by snoozeDays (default 7).
+ */
+export async function logFollowUpAndSnooze(
+  userId: string,
+  applicationId: string,
+  note?: string | null,
+  snoozeDays = 7,
+  deps: ServiceDeps = {},
+): Promise<FollowUpMutationResult> {
+  const db = deps.db ?? defaultDb;
+  const input = parseWithSchema(logFollowUpSchema, {
+    applicationId,
+    note,
+    snoozeDays,
+  });
+
+  const nextFollowUpDate = addDaysToIsoDate(todayIsoDate(), input.snoozeDays);
+  const now = new Date();
+
+  return db.transaction(async (tx) => {
+    await assertApplicationOwned(tx, userId, input.applicationId);
+
+    const [createdEvent] = await tx
+      .insert(applicationEvents)
+      .values({
+        applicationId: input.applicationId,
+        eventType: "FOLLOW_UP",
+        title: "Sent follow-up",
+        details:
+          input.note ??
+          `Logged follow-up and scheduled next check-in for ${nextFollowUpDate}.`,
+        eventDate: now,
+      })
+      .returning();
+
+    const [updatedApp] = await tx
+      .update(jobApplications)
+      .set({
+        nextFollowUpDate,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(jobApplications.id, input.applicationId),
+          eq(jobApplications.userId, userId),
+        ),
+      )
+      .returning();
+
+    if (!updatedApp) {
+      throw new NotFoundError("Application not found.");
+    }
+
+    return {
+      application: updatedApp,
+      event: createdEvent,
+    };
+  });
+}
+
+/**
+ * Transitions an owned application to GHOSTED, clears nextFollowUpDate,
+ * and records an automated timeline NOTE event inside one transaction.
+ */
+export async function markApplicationGhosted(
+  userId: string,
+  applicationId: string,
+  deps: ServiceDeps = {},
+): Promise<FollowUpMutationResult> {
+  const db = deps.db ?? defaultDb;
+  const validId = parseWithSchema(uuidSchema, applicationId);
+  const now = new Date();
+
+  return db.transaction(async (tx) => {
+    const existing = await assertApplicationOwned(tx, userId, validId);
+
+    if (existing.status === "GHOSTED") {
+      if (existing.nextFollowUpDate === null) {
+        return { application: existing, event: null };
+      }
+
+      const [cleared] = await tx
+        .update(jobApplications)
+        .set({ nextFollowUpDate: null, updatedAt: now })
+        .where(
+          and(
+            eq(jobApplications.id, validId),
+            eq(jobApplications.userId, userId),
+          ),
+        )
+        .returning();
+
+      return { application: cleared ?? existing, event: null };
+    }
+
+    const sourceRows = await tx
+      .select({ id: jobApplications.id, boardOrder: jobApplications.boardOrder })
+      .from(jobApplications)
+      .where(
+        and(
+          eq(jobApplications.userId, userId),
+          eq(jobApplications.status, existing.status),
+        ),
+      )
+      .orderBy(asc(jobApplications.boardOrder), desc(jobApplications.updatedAt));
+
+    const remainingSource = sourceRows.filter((row) => row.id !== existing.id);
+    for (let idx = 0; idx < remainingSource.length; idx++) {
+      if (remainingSource[idx].boardOrder !== idx) {
+        await tx
+          .update(jobApplications)
+          .set({ boardOrder: idx })
+          .where(
+            and(
+              eq(jobApplications.id, remainingSource[idx].id),
+              eq(jobApplications.userId, userId),
+            ),
+          );
+      }
+    }
+
+    const [maxGhosted] = await tx
+      .select({
+        maxOrder: sql<number>`coalesce(max(${jobApplications.boardOrder}), -1)::int`,
+      })
+      .from(jobApplications)
+      .where(
+        and(
+          eq(jobApplications.userId, userId),
+          eq(jobApplications.status, "GHOSTED"),
+        ),
+      );
+
+    const [updatedApp] = await tx
+      .update(jobApplications)
+      .set({
+        status: "GHOSTED",
+        nextFollowUpDate: null,
+        boardOrder: (maxGhosted?.maxOrder ?? -1) + 1,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(jobApplications.id, validId), eq(jobApplications.userId, userId)),
+      )
+      .returning();
+
+    if (!updatedApp) {
+      throw new NotFoundError("Application not found.");
+    }
+
+    const [createdEvent] = await tx
+      .insert(applicationEvents)
+      .values({
+        applicationId: validId,
+        eventType: "NOTE",
+        title: "Marked as ghosted after no response",
+        details: `Moved status from ${existing.status} to GHOSTED and cleared follow-up reminder.`,
+        eventDate: now,
+      })
+      .returning();
+
+    return {
+      application: updatedApp,
+      event: createdEvent,
+    };
+  });
 }
