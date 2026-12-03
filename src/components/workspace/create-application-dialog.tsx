@@ -1,13 +1,22 @@
 "use client";
 
 import { useState } from "react";
-import { Star } from "lucide-react";
+import Link from "next/link";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Globe,
+  Loader2,
+  Sparkles,
+  Star,
+} from "lucide-react";
 import { toast } from "sonner";
 import type {
   ApplicationStatus,
   JobApplication,
   WorkMode,
 } from "@/db/schema";
+import type { ParseJobUrlResult } from "@/server/services/job-parser.service";
 import {
   createApplicationSchema,
   type CreateApplicationInput,
@@ -90,9 +99,112 @@ function CreateApplicationForm({
   const [values, setValues] = useState<FormValues>(() =>
     getInitialValues(defaultStatus),
   );
+  const [importUrl, setImportUrl] = useState("");
+  const [isImporting, setIsImporting] = useState(false);
+  const [importBanner, setImportBanner] = useState<{
+    kind: "success" | "warning" | "error";
+    message: string;
+    duplicateId?: string;
+    showBookmarkletHint?: boolean;
+  } | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  async function handleAutoFill() {
+    const targetUrl = importUrl.trim();
+    if (!targetUrl) {
+      setImportBanner({
+        kind: "error",
+        message: "Paste a public job posting URL first.",
+      });
+      return;
+    }
+
+    setIsImporting(true);
+    setImportBanner(null);
+
+    try {
+      const response = await fetch("/api/ingest/parse-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: targetUrl }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as
+        | ParseJobUrlResult
+        | { error?: string; code?: string };
+
+      if (!response.ok) {
+        const errPayload = payload as { error?: string; code?: string };
+        setImportBanner({
+          kind: "error",
+          message:
+            errPayload.error ??
+            "Unable to extract details from this job posting URL.",
+          showBookmarkletHint: errPayload.code === "SCRAPE_BLOCKED",
+        });
+        return;
+      }
+
+      const { extracted, duplicateApplication } = payload as ParseJobUrlResult;
+
+      setValues((prev) => ({
+        ...prev,
+        jobUrl: extracted.sourceUrl || targetUrl,
+        companyName: extracted.companyName ?? prev.companyName,
+        roleTitle: extracted.roleTitle ?? prev.roleTitle,
+        location: extracted.location ?? prev.location,
+        workMode: extracted.workMode ?? prev.workMode,
+        salaryMin:
+          extracted.salaryMin !== null
+            ? String(extracted.salaryMin)
+            : prev.salaryMin,
+        salaryMax:
+          extracted.salaryMax !== null
+            ? String(extracted.salaryMax)
+            : prev.salaryMax,
+        currency: extracted.currency ?? prev.currency,
+        jobDescriptionSnapshot:
+          extracted.description ?? prev.jobDescriptionSnapshot,
+      }));
+
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        if (extracted.sourceUrl) delete next.jobUrl;
+        if (extracted.companyName) delete next.companyName;
+        if (extracted.roleTitle) delete next.roleTitle;
+        if (extracted.location) delete next.location;
+        if (extracted.description) delete next.jobDescriptionSnapshot;
+        return next;
+      });
+
+      if (duplicateApplication) {
+        setImportBanner({
+          kind: "warning",
+          message: `You already track "${duplicateApplication.companyName} — ${duplicateApplication.roleTitle}" (${STATUS_META[duplicateApplication.status].label}).`,
+          duplicateId: duplicateApplication.id,
+        });
+        return;
+      }
+
+      setImportBanner({
+        kind: "success",
+        message:
+          extracted.extractionSource === "json-ld"
+            ? "Auto-filled structured job details. Review and save below."
+            : "Imported metadata from the posting. Review and complete any missing fields.",
+      });
+      toast.success("Job posting details imported.");
+    } catch {
+      setImportBanner({
+        kind: "error",
+        message: "Network error while parsing job URL. Please try again.",
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  }
 
   function parseOptionalInt(raw: string): number | null | undefined {
     const trimmed = raw.trim();
@@ -183,6 +295,103 @@ function CreateApplicationForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
+      <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <Label
+            htmlFor="importJobUrl"
+            className="flex items-center gap-1.5 text-xs font-semibold"
+          >
+            <Globe className="size-3.5 text-muted-foreground" />
+            Import from Job URL
+          </Label>
+          <span className="text-[11px] text-muted-foreground">
+            Auto-fills role, company &amp; description
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <Input
+            id="importJobUrl"
+            name="importJobUrl"
+            type="url"
+            placeholder="https://boards.greenhouse.io/company/jobs/12345"
+            value={importUrl}
+            onChange={(e) => {
+              setImportUrl(e.target.value);
+              if (importBanner) setImportBanner(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleAutoFill();
+              }
+            }}
+            disabled={isImporting || isSubmitting}
+            className="bg-background"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => void handleAutoFill()}
+            disabled={isImporting || isSubmitting}
+            className="shrink-0"
+          >
+            {isImporting ? (
+              <>
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                Importing...
+              </>
+            ) : (
+              <>
+                <Sparkles className="mr-1.5 size-3.5" />
+                Auto-Fill
+              </>
+            )}
+          </Button>
+        </div>
+
+        {importBanner ? (
+          <div
+            role="status"
+            className={cn(
+              "flex flex-col gap-1 rounded-md border px-3 py-2 text-xs",
+              importBanner.kind === "success" &&
+                "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200",
+              importBanner.kind === "warning" &&
+                "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200",
+              importBanner.kind === "error" &&
+                "border-destructive/30 bg-destructive/10 text-destructive",
+            )}
+          >
+            <div className="flex items-start gap-2">
+              {importBanner.kind === "success" ? (
+                <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              )}
+              <span>{importBanner.message}</span>
+            </div>
+            {importBanner.duplicateId ? (
+              <Link
+                href={`/?appId=${importBanner.duplicateId}`}
+                onClick={onCancel}
+                className="ml-5 font-medium underline underline-offset-2"
+              >
+                View existing application →
+              </Link>
+            ) : null}
+            {importBanner.showBookmarkletHint ? (
+              <Link
+                href="/settings"
+                onClick={onCancel}
+                className="ml-5 font-medium underline underline-offset-2"
+              >
+                Use the One-Click Bookmarklet from Integrations →
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
       {formError ? (
         <div
           role="alert"

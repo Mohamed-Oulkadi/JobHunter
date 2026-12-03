@@ -11,16 +11,19 @@ import {
   profileExperiences,
   profileSkills,
 } from "./profile";
+import { apiKeys } from "./api-keys";
 
 export * from "./auth";
 export * from "./applications";
 export * from "./profile";
+export * from "./api-keys";
 
 export const userRelations = relations(user, ({ one, many }) => ({
   sessions: many(session),
   accounts: many(account),
   jobApplications: many(jobApplications),
   documents: many(documents),
+  apiKeys: many(apiKeys),
   careerProfile: one(careerProfiles, {
     fields: [user.id],
     references: [careerProfiles.userId],
@@ -95,6 +98,13 @@ export const profileExperiencesRelations = relations(profileExperiences, ({ one 
 export const profileSkillsRelations = relations(profileSkills, ({ one }) => ({
   user: one(user, {
     fields: [profileSkills.userId],
+    references: [user.id],
+  }),
+}));
+
+export const apiKeysRelations = relations(apiKeys, ({ one }) => ({
+  user: one(user, {
+    fields: [apiKeys.userId],
     references: [user.id],
   }),
 }));

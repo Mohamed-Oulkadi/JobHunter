@@ -18,14 +18,17 @@ scripts/
 └── migrate.mjs                   # Container-safe Drizzle SQL migration runner
 
 src/
-├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /documents, /profile
+├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /documents, /profile, /settings
 ├── app/                          # Route handlers, layouts, pages, Server Actions
 │   ├── api/
 │   │   ├── auth/[...all]/        # Better Auth HTTP handler
 │   │   ├── applications/export/  # GET authenticated RFC 4180 CSV export
-│   │   └── documents/
-│   │       ├── upload/           # POST multipart PDF upload (max 5MB, %PDF-)
-│   │       └── [id]/             # GET authenticated PDF streaming (?download=1 optional)
+│   │   ├── documents/
+│   │   │   ├── upload/           # POST multipart PDF upload (max 5MB, %PDF-)
+│   │   │   └── [id]/             # GET authenticated PDF streaming (?download=1 optional)
+│   │   └── ingest/
+│   │       ├── parse-url/        # POST authenticated SSRF-safe job URL parser
+│   │       └── clip/             # POST/OPTIONS Bearer-key browser bookmarklet clipper (CORS-enabled)
 │   ├── (auth)/                   # Public auth routes (/login, /register)
 │   └── (workspace)/              # Authenticated routes & Server Actions
 │       ├── actions.ts            # Application, timeline event, and follow-up/ghosted Server Actions
@@ -33,18 +36,22 @@ src/
 │       ├── documents/
 │       │   ├── actions.ts        # Document rename, delete, attach, detach actions
 │       │   └── page.tsx          # Reusable PDF Document Library (/documents)
-│       └── profile/
-│           ├── actions.ts        # Master career profile, experience, and skills Server Actions
-│           └── page.tsx          # Master Career Profile workspace (/profile)
+│       ├── profile/
+│       │   ├── actions.ts        # Master career profile, experience, and skills Server Actions
+│       │   └── page.tsx          # Master Career Profile workspace (/profile)
+│       └── settings/
+│           ├── actions.ts        # Personal API Key creation and revocation actions
+│           └── page.tsx          # Integrations & One-Click Browser Bookmarklet (/settings)
 ├── components/
 │   ├── ui/                       # Presentational Radix + Tailwind primitives (Sheet, Dialog, Tabs, etc.)
 │   ├── documents/                # Shared PDF upload form, PDF preview modal, Document Library client
 │   ├── profile/                  # Master Career Profile header, Skills Matrix, Experience & Projects timeline
+│   ├── settings/                 # Personal API Key management & Bookmarklet configurator
 │   └── workspace/                # KPI bar, Needs Attention follow-up queue, toolbar, Kanban board, table, Quick-Create modal, Detail Drawer
 ├── db/
 │   ├── index.ts                  # Singleton pg.Pool + Drizzle instance
 │   ├── seed.ts                   # Idempotent development seed script
-│   └── schema/                   # Better Auth & domain Drizzle table definitions
+│   └── schema/                   # Better Auth & domain Drizzle table definitions (`applications`, `profile`, `api-keys`)
 ├── lib/
 │   ├── action-result.ts          # Typed ActionResult<T>, Zod & AppError formatters
 │   ├── api-response.ts           # Route Handler JSON error mapper + Content-Disposition sanitizer
@@ -53,13 +60,14 @@ src/
 │   ├── auth.ts                   # Better Auth server instance
 │   ├── auth-client.ts            # Better Auth React client SDK
 │   ├── session.ts                # getOptionalSession(), requireSession(), requireAuthUser()
+│   ├── ingest/bookmarklet.ts     # Client bookmarklet snippet generator
 │   ├── profile/constants.ts      # Experience entry type & skill category/proficiency UI metadata
 │   ├── workspace/constants.ts    # Status/event/doc metadata, filtering, sorting, CSV URL builders
-│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, etc.)
+│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, `ingest.schema.ts`, etc.)
 └── server/
-    ├── errors.ts                 # Typed domain errors (NotFoundError, ValidationError, UnauthorizedError)
+    ├── errors.ts                 # Typed domain errors (`NotFoundError`, `ValidationError`, `JobScrapeBlockedError`, `UnauthorizedError`)
     ├── storage/                  # StorageProvider interface + LocalStorageProvider
-    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`)
+    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`, `api-key`, `job-parser`)
 ```
 
 **Call Flow Rule:**
@@ -75,7 +83,7 @@ src/
 - `account` (`id: text PK`, `account_id`, `provider_id`, `user_id -> user.id CASCADE`, OAuth tokens, `password`, `created_at`, `updated_at`)
 - `verification` (`id: text PK`, `identifier`, `value`, `expires_at`, `created_at`, `updated_at`)
 
-### Domain Tables (`src/db/schema/applications.ts` & `src/db/schema/profile.ts`)
+### Domain Tables (`src/db/schema/applications.ts`, `src/db/schema/profile.ts`, `src/db/schema/api-keys.ts`)
 - `job_applications` (`id: uuid PK`, `user_id -> user.id CASCADE`, `company_name`, `role_title`, `status`, `work_mode`, `location`, `salary_min`, `salary_max`, `currency`, `job_url`, `job_description_snapshot`, `priority_rating`, `applied_date`, `next_follow_up_date`, `notes`, `board_order`, `created_at`, `updated_at`)
   - Indexes: `user_id`, `status`, composite `(user_id, status, board_order)`
 - `application_events` (`id: uuid PK`, `application_id -> job_applications.id CASCADE`, `event_type`, `title`, `details`, `event_date`, `created_at`)
@@ -89,15 +97,19 @@ src/
   - Indexes: `user_id`, composite `(user_id, sort_order)`
 - `profile_skills` (`id: uuid PK`, `user_id -> user.id CASCADE`, `name`, `category`, `proficiency`)
   - Indexes: `user_id`, functional unique `(user_id, lower(name))`
+- `api_keys` (`id: uuid PK`, `user_id -> user.id CASCADE`, `name`, `key_prefix`, `key_hash unique`, `last_used_at`, `revoked_at`, `created_at`)
+  - Indexes: `user_id`
 
 ---
 
 ## 4. Security, Streaming & Export Boundaries
 
-1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` (Pages/Server Actions) or `requireAuthUser()` (Route Handlers returning HTTP `401` JSON). Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` (`404`) on mutations to avoid leaking resource existence.
-2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/`, `/documents`, and `/profile` to `/login`. All protected Server Components, Server Actions, and Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`.
+1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` (Pages/Server Actions), `requireAuthUser()` (Session Route Handlers returning HTTP `401` JSON), or `verifyApiKey()` (Bearer token on `/api/ingest/clip`). Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` (`404`) on mutations to avoid leaking resource existence.
+2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/`, `/documents`, `/profile`, and `/settings` to `/login`. All protected Server Components, Server Actions, and session Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`. `/api/ingest/clip` is intentionally excluded from `proxy.ts` because it authenticates exclusively via Bearer Personal API Key headers.
 3. **File Upload & Streaming Security:** `document.service.ts` enforces `application/pdf` MIME type, exact `%PDF-` magic bytes at offset 0, and a strict `5 * 1024 * 1024` byte (5 MB) limit prior to writing to disk. `LocalStorageProvider` generates UUID storage keys under `STORAGE_LOCAL_DIR` (`./uploads` or `/app/uploads`, never inside `public/`) and rejects path traversal. `GET /api/documents/[id]` verifies ownership and streams with `Content-Type: application/pdf`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and sanitized `Content-Disposition` (`inline` or `attachment` when `?download=1`).
 4. **CSV Export Safety:** `GET /api/applications/export` honors active pipeline filters (`q`, `status`, `workMode`, `minPriority`, `showClosed`) and linked document labels, escaping cells per RFC 4180 and prefixing string values starting with `=`, `+`, `-`, `@`, tab, or CR with `'` (`src/lib/csv.ts`) to prevent spreadsheet formula injection.
+5. **SSRF-Safe Job URL Parsing (`job-parser.service.ts`):** `POST /api/ingest/parse-url` validates URLs with `assertSafePublicUrl()` prior to every network request and redirect hop (`redirect: "manual"`, max 3 hops): only `http:`/`https:` schemes without embedded credentials are permitted, internal hostnames (`localhost`, `*.local`, `*.internal`) are rejected, and all `dns.lookup(..., { all: true })` IPv4/IPv6 results are verified against loopback, RFC 1918, CGNAT, link-local / cloud metadata (`169.254.169.254`), ULA, multicast, and IPv4-mapped IPv6 ranges. Fetches enforce an 8-second timeout and 2 MB body cap.
+6. **Personal API Keys & Scoped CORS Ingestion (`api-key.service.ts`):** Raw tokens (`jtc_live_<64 hex>`) are displayed once upon creation and persisted exclusively as SHA-256 hex digests (`api_keys.key_hash`). Scoped CORS (`Access-Control-Allow-Origin: *`, `POST, OPTIONS`) is restricted solely to `/api/ingest/clip`, which authenticates Bearer tokens via `verifyApiKey()`, normalizes URLs to prevent duplicates (`findDuplicateByUrl`), and creates new roles in `SAVED`.
 
 ---
 

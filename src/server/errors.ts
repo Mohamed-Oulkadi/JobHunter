@@ -36,3 +36,11 @@ export class ValidationError extends AppError {
     super(message, 400, "VALIDATION_ERROR");
   }
 }
+
+export class JobScrapeBlockedError extends AppError {
+  constructor(
+    message = "This job site blocked automated reading. Open the posting in your browser and use the One-Click Bookmarklet from Integrations instead.",
+  ) {
+    super(message, 400, "SCRAPE_BLOCKED");
+  }
+}

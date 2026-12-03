@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FileText, KanbanSquare, UserCheck } from "lucide-react";
+import { FileText, KanbanSquare, Plug, UserCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
   { href: "/", label: "Pipeline", icon: KanbanSquare },
   { href: "/documents", label: "Documents", icon: FileText },
   { href: "/profile", label: "Master Profile", icon: UserCheck },
+  { href: "/settings", label: "Integrations", icon: Plug },
 ] as const;
 
 export function WorkspaceNav() {

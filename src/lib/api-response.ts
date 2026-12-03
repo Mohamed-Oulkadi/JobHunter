@@ -6,7 +6,10 @@ import { AppError } from "@/server/errors";
  */
 export function handleApiError(error: unknown, context: string): NextResponse {
   if (error instanceof AppError) {
-    return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    return NextResponse.json(
+      { error: error.message, code: error.code },
+      { status: error.statusCode },
+    );
   }
 
   console.error(`[${context}] Unexpected API error:`, error);
