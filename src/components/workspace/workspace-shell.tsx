@@ -11,6 +11,8 @@ import {
   type WorkMode,
 } from "@/db/schema";
 import type { DashboardMetrics } from "@/server/services/metrics.service";
+import type { ApplicationDetail } from "@/server/services/application.service";
+import type { DocumentWithUsage } from "@/server/services/document.service";
 import {
   filterApplications,
   getVisibleKanbanStatuses,
@@ -32,6 +34,7 @@ import {
 } from "@/components/workspace/kanban-board";
 import { ApplicationsTable } from "@/components/workspace/applications-table";
 import { CreateApplicationDialog } from "@/components/workspace/create-application-dialog";
+import { ApplicationDrawer } from "@/components/workspace/application-drawer";
 
 const VALID_STATUSES = new Set<string>(APPLICATION_STATUSES);
 const VALID_WORK_MODES = new Set<string>(WORK_MODES);
@@ -103,6 +106,9 @@ interface WorkspaceShellProps {
   metrics: DashboardMetrics;
   todayIso: string;
   referenceNowMs: number;
+  resolvedAppId: string | null;
+  selectedApplication: ApplicationDetail | null;
+  userDocuments: DocumentWithUsage[];
 }
 
 export function WorkspaceShell({
@@ -110,6 +116,9 @@ export function WorkspaceShell({
   metrics,
   todayIso,
   referenceNowMs,
+  resolvedAppId,
+  selectedApplication,
+  userDocuments,
 }: WorkspaceShellProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -301,6 +310,12 @@ export function WorkspaceShell({
     [updateUrlParams],
   );
 
+  const handleCloseDrawer = useCallback(() => {
+    updateUrlParams((params) => {
+      params.delete("appId");
+    });
+  }, [updateUrlParams]);
+
   const handleOpenCreateModal = useCallback((status: ApplicationStatus) => {
     setCreateDefaultStatus(status);
     setCreateDialogOpen(true);
@@ -309,6 +324,21 @@ export function WorkspaceShell({
   const handleCreated = useCallback((created: JobApplication) => {
     setApplications((prev) => [...prev, created]);
   }, []);
+
+  const handleApplicationUpdated = useCallback((updated: JobApplication) => {
+    setApplications((prev) =>
+      prev.map((item) => (item.id === updated.id ? updated : item)),
+    );
+  }, []);
+
+  const handleApplicationDeleted = useCallback((applicationId: string) => {
+    setApplications((prev) => prev.filter((item) => item.id !== applicationId));
+  }, []);
+
+  const fallbackSelectedApplication = useMemo(() => {
+    if (!filters.appId) return null;
+    return applications.find((item) => item.id === filters.appId) ?? null;
+  }, [applications, filters.appId]);
 
   const handleCommitDrag = useCallback(
     async (payload: KanbanCommitPayload) => {
@@ -444,6 +474,18 @@ export function WorkspaceShell({
         defaultStatus={createDefaultStatus}
         onOpenChange={setCreateDialogOpen}
         onCreated={handleCreated}
+      />
+
+      <ApplicationDrawer
+        selectedAppId={filters.appId}
+        resolvedAppId={resolvedAppId}
+        applicationDetail={selectedApplication}
+        fallbackApplication={fallbackSelectedApplication}
+        allDocuments={userDocuments}
+        todayIso={todayIso}
+        onClose={handleCloseDrawer}
+        onApplicationUpdated={handleApplicationUpdated}
+        onApplicationDeleted={handleApplicationDeleted}
       />
     </div>
   );

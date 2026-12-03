@@ -59,6 +59,7 @@ export interface ApplicationCsvRow {
   appliedDate: string | null;
   nextFollowUpDate: string | null;
   jobUrl: string | null;
+  linkedDocuments: string[];
   notes: string | null;
   createdAt: string;
   updatedAt: string;
@@ -120,6 +121,8 @@ function buildFilterConditions(
     } else {
       conditions.push(eq(jobApplications.status, filters.status));
     }
+  } else if (filters.showClosed === false) {
+    conditions.push(notInArray(jobApplications.status, ["REJECTED", "GHOSTED"]));
   }
 
   if (filters.workMode) {
@@ -599,7 +602,36 @@ export async function getApplicationsForCsvExport(
   rawFilters: ApplicationFilterInput = {},
   deps: ServiceDeps = {},
 ): Promise<ApplicationCsvRow[]> {
+  const db = deps.db ?? defaultDb;
   const rows = await listApplications(userId, rawFilters, deps);
+
+  const docsByApplicationId = new Map<string, string[]>();
+  if (rows.length > 0) {
+    const applicationIds = rows.map((row) => row.id);
+    const linkedRows = await db
+      .select({
+        applicationId: applicationDocuments.applicationId,
+        label: documents.label,
+      })
+      .from(applicationDocuments)
+      .innerJoin(documents, eq(applicationDocuments.documentId, documents.id))
+      .where(
+        and(
+          inArray(applicationDocuments.applicationId, applicationIds),
+          eq(documents.userId, userId),
+        ),
+      )
+      .orderBy(asc(documents.label));
+
+    for (const linked of linkedRows) {
+      const existing = docsByApplicationId.get(linked.applicationId);
+      if (existing) {
+        existing.push(linked.label);
+      } else {
+        docsByApplicationId.set(linked.applicationId, [linked.label]);
+      }
+    }
+  }
 
   return rows.map((row) => ({
     id: row.id,
@@ -615,6 +647,7 @@ export async function getApplicationsForCsvExport(
     appliedDate: row.appliedDate,
     nextFollowUpDate: row.nextFollowUpDate,
     jobUrl: row.jobUrl,
+    linkedDocuments: docsByApplicationId.get(row.id) ?? [],
     notes: row.notes,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

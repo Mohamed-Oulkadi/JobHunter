@@ -94,6 +94,7 @@ export const applicationFilterSchema = z.object({
   workMode: workModeSchema.optional(),
   minPriority: z.number().int().min(1).max(5).optional(),
   search: z.string().trim().max(200).optional(),
+  showClosed: z.boolean().optional(),
   followUpDueOnly: z.boolean().optional(),
   sortBy: applicationSortBySchema.default("boardOrder"),
   sortOrder: z.enum(["asc", "desc"]).default("asc"),

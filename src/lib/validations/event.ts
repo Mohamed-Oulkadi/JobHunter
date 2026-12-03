@@ -12,6 +12,10 @@ export const createEventSchema = z.object({
   eventDate: z.coerce.date(),
 });
 
+export const createEventBodySchema = createEventSchema.omit({
+  applicationId: true,
+});
+
 export const updateEventSchema = z
   .object({
     eventType: eventTypeSchema,
@@ -22,4 +26,5 @@ export const updateEventSchema = z
   .partial();
 
 export type CreateEventInput = z.input<typeof createEventSchema>;
+export type CreateEventBodyInput = z.input<typeof createEventBodySchema>;
 export type UpdateEventInput = z.input<typeof updateEventSchema>;

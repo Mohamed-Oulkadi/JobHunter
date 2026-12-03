@@ -1,9 +1,18 @@
 import { Suspense } from "react";
 import { requireSession } from "@/lib/session";
-import { listApplications } from "@/server/services/application.service";
-import { getDashboardMetrics } from "@/server/services/metrics.service";
+import { uuidSchema } from "@/lib/validations/common";
+import {
+  getApplicationById,
+  listApplications,
+} from "@/server/services/application.service";
+import { listDocuments } from "@/server/services/document.service";
 import { currentTimestampMs, todayIsoDate } from "@/server/services/helpers";
+import { getDashboardMetrics } from "@/server/services/metrics.service";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
+
+interface WorkspaceHomePageProps {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}
 
 function WorkspaceLoadingFallback() {
   return (
@@ -22,18 +31,33 @@ function WorkspaceLoadingFallback() {
   );
 }
 
-export default async function WorkspaceHomePage() {
+export default async function WorkspaceHomePage({
+  searchParams,
+}: WorkspaceHomePageProps) {
   const session = await requireSession();
+  const resolvedParams = await searchParams;
+  const rawAppId =
+    typeof resolvedParams.appId === "string"
+      ? resolvedParams.appId.trim()
+      : null;
+  const validAppId =
+    rawAppId && uuidSchema.safeParse(rawAppId).success ? rawAppId : null;
+
   const todayIso = todayIsoDate();
   const referenceNowMs = currentTimestampMs();
 
-  const [metrics, applications] = await Promise.all([
-    getDashboardMetrics(session.user.id, todayIso),
-    listApplications(session.user.id, {
-      sortBy: "boardOrder",
-      sortOrder: "asc",
-    }),
-  ]);
+  const [metrics, applications, userDocuments, selectedApplication] =
+    await Promise.all([
+      getDashboardMetrics(session.user.id, todayIso),
+      listApplications(session.user.id, {
+        sortBy: "boardOrder",
+        sortOrder: "asc",
+      }),
+      listDocuments(session.user.id),
+      validAppId
+        ? getApplicationById(session.user.id, validAppId)
+        : Promise.resolve(null),
+    ]);
 
   return (
     <Suspense fallback={<WorkspaceLoadingFallback />}>
@@ -42,6 +66,9 @@ export default async function WorkspaceHomePage() {
         metrics={metrics}
         todayIso={todayIso}
         referenceNowMs={referenceNowMs}
+        resolvedAppId={rawAppId}
+        selectedApplication={selectedApplication}
+        userDocuments={userDocuments}
       />
     </Suspense>
   );

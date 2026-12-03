@@ -1,4 +1,10 @@
-import type { ApplicationStatus, JobApplication, WorkMode } from "@/db/schema";
+import type {
+  ApplicationEventType,
+  ApplicationStatus,
+  DocumentType,
+  JobApplication,
+  WorkMode,
+} from "@/db/schema";
 
 export const ACTIVE_PIPELINE_STATUSES: readonly ApplicationStatus[] = [
   "SAVED",
@@ -369,4 +375,142 @@ export function getVisibleKanbanStatuses(
     columns.push(...CLOSED_PIPELINE_STATUSES);
   }
   return columns;
+}
+
+export const EVENT_TYPE_META: Record<
+  ApplicationEventType,
+  { label: string; badgeClass: string }
+> = {
+  APPLIED: {
+    label: "Applied",
+    badgeClass:
+      "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300",
+  },
+  RECRUITER_SCREEN: {
+    label: "Recruiter Screen",
+    badgeClass:
+      "border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950/60 dark:text-violet-300",
+  },
+  TECHNICAL_TEST: {
+    label: "Technical Test",
+    badgeClass:
+      "border-cyan-200 bg-cyan-50 text-cyan-700 dark:border-cyan-900 dark:bg-cyan-950/60 dark:text-cyan-300",
+  },
+  INTERVIEW: {
+    label: "Interview",
+    badgeClass:
+      "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300",
+  },
+  FOLLOW_UP: {
+    label: "Follow-Up",
+    badgeClass:
+      "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300",
+  },
+  OFFER: {
+    label: "Offer",
+    badgeClass:
+      "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300",
+  },
+  REJECTION: {
+    label: "Rejection",
+    badgeClass:
+      "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300",
+  },
+  NOTE: {
+    label: "Note",
+    badgeClass:
+      "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300",
+  },
+};
+
+export const MANUAL_EVENT_TYPES: readonly ApplicationEventType[] = [
+  "RECRUITER_SCREEN",
+  "TECHNICAL_TEST",
+  "INTERVIEW",
+  "FOLLOW_UP",
+  "OFFER",
+  "REJECTION",
+  "NOTE",
+] as const;
+
+export const DOCUMENT_TYPE_META: Record<
+  DocumentType,
+  { label: string; badgeClass: string }
+> = {
+  RESUME: {
+    label: "Resume",
+    badgeClass:
+      "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950/60 dark:text-blue-300",
+  },
+  COVER_LETTER: {
+    label: "Cover Letter",
+    badgeClass:
+      "border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950/60 dark:text-violet-300",
+  },
+  OTHER: {
+    label: "Other",
+    badgeClass:
+      "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300",
+  },
+};
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`;
+  }
+  const mb = kb / 1024;
+  return `${mb.toFixed(2)} MB`;
+}
+
+/**
+ * Formats a Date or ISO timestamp for timeline entries in UTC calendar precision.
+ */
+export function formatEventDate(value: Date | string): string {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(toDate(value));
+}
+
+export function toIsoDateInputValue(value: Date | string): string {
+  return toDate(value).toISOString().slice(0, 10);
+}
+
+/**
+ * Builds the /api/applications/export URL preserving the active workspace filters and sort order.
+ */
+export function buildExportCsvHref(filters: {
+  q: string;
+  status: ApplicationStatus | "ALL";
+  workMode: WorkMode | "ALL";
+  minPriority: number | null;
+  showClosed: boolean;
+  sortBy?: TableSortKey;
+  sortOrder?: SortDirection;
+}): string {
+  const params = new URLSearchParams();
+  const trimmedQ = filters.q.trim();
+  if (trimmedQ) params.set("q", trimmedQ);
+  if (filters.status !== "ALL") params.set("status", filters.status);
+  if (filters.workMode !== "ALL") params.set("workMode", filters.workMode);
+  if (filters.minPriority !== null) {
+    params.set("minPriority", String(filters.minPriority));
+  }
+  if (filters.showClosed) {
+    params.set("showClosed", "true");
+  }
+  if (filters.sortBy) {
+    params.set("sortBy", filters.sortBy);
+  }
+  if (filters.sortOrder) {
+    params.set("sortOrder", filters.sortOrder);
+  }
+  const qs = params.toString();
+  return qs ? `/api/applications/export?${qs}` : "/api/applications/export";
 }

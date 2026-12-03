@@ -1,16 +1,24 @@
 "use client";
 
-import { KanbanSquare, Plus, Search, TableProperties, X } from "lucide-react";
+import {
+  Download,
+  KanbanSquare,
+  Plus,
+  Search,
+  TableProperties,
+  X,
+} from "lucide-react";
 import type { ApplicationStatus, WorkMode } from "@/db/schema";
 import {
   ALL_PIPELINE_STATUSES,
+  buildExportCsvHref,
   STATUS_META,
   WORK_MODE_META,
   type WorkspaceFilters,
   type WorkspaceViewMode,
 } from "@/lib/workspace/constants";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -56,6 +64,17 @@ export function WorkspaceToolbar({
     filters.status !== "ALL" ||
     filters.workMode !== "ALL" ||
     filters.minPriority !== null;
+
+  const exportCsvHref = buildExportCsvHref({
+    q: searchInput,
+    status: filters.status,
+    workMode: filters.workMode,
+    minPriority: filters.minPriority,
+    showClosed: filters.showClosed,
+    ...(filters.view === "table"
+      ? { sortBy: filters.sortBy, sortOrder: filters.sortOrder }
+      : {}),
+  });
 
   return (
     <section
@@ -217,6 +236,15 @@ export function WorkspaceToolbar({
               <span>Table</span>
             </button>
           </div>
+
+          <a
+            href={exportCsvHref}
+            download
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <Download className="size-4" />
+            Export CSV
+          </a>
 
           <Button type="button" size="sm" onClick={onAddApplicationClick}>
             <Plus className="size-4" />

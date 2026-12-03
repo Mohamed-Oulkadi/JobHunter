@@ -5,9 +5,12 @@ import {
   attachDocumentToApplication,
   createApplication,
   deleteDocument,
+  getApplicationById,
   getDocumentDownload,
   listDocuments,
   MAX_DOCUMENT_SIZE_BYTES,
+  renameDocument,
+  uploadAndAttachDocument,
   uploadDocument,
 } from "@/server/services";
 import {
@@ -149,5 +152,60 @@ describe("Document Upload Validation & Storage Lifecycle", () => {
       NotFoundError,
     );
     await expect(storage.getStream(doc.storageKey)).rejects.toThrow(NotFoundError);
+  });
+
+  it("renames owned documents, atomically uploads and attaches, and blocks cross-tenant attachment", async () => {
+    const userA = await createTestUser("doc-attach-a");
+    const userB = await createTestUser("doc-attach-b");
+    const storage = createTestStorage();
+
+    const appA = await createApplication(userA, {
+      companyName: "Stripe",
+      roleTitle: "Backend Engineer",
+    });
+
+    const attachedDoc = await uploadAndAttachDocument(
+      userA,
+      { label: "Initial Label", docType: "COVER_LETTER", language: "EN" },
+      {
+        originalFileName: "cover-letter.pdf",
+        mimeType: "application/pdf",
+        buffer: createValidPdfBuffer("Cover letter content"),
+      },
+      appA.id,
+      { storage },
+    );
+
+    const detail = await getApplicationById(userA, appA.id);
+    expect(detail?.documents.map((d) => d.id)).toEqual([attachedDoc.id]);
+
+    const renamed = await renameDocument(
+      userA,
+      attachedDoc.id,
+      { label: "Updated Cover Letter" },
+      { storage },
+    );
+    expect(renamed.label).toBe("Updated Cover Letter");
+
+    await expect(
+      renameDocument(userB, attachedDoc.id, { label: "Hijacked" }, { storage }),
+    ).rejects.toThrow(NotFoundError);
+
+    await expect(
+      uploadAndAttachDocument(
+        userB,
+        { label: "Cross Tenant", docType: "RESUME", language: "EN" },
+        {
+          originalFileName: "resume.pdf",
+          mimeType: "application/pdf",
+          buffer: createValidPdfBuffer("Unauthorized attach"),
+        },
+        appA.id,
+        { storage },
+      ),
+    ).rejects.toThrow(NotFoundError);
+
+    const userBDocs = await listDocuments(userB, { storage });
+    expect(userBDocs).toEqual([]);
   });
 });

@@ -15,5 +15,10 @@ export const attachDocumentSchema = z.object({
   documentId: uuidSchema,
 });
 
+export const renameDocumentSchema = z.object({
+  label: z.string().trim().min(1, "Document label is required").max(200),
+});
+
 export type UploadDocumentMetadataInput = z.input<typeof uploadDocumentMetadataSchema>;
 export type AttachDocumentInput = z.input<typeof attachDocumentSchema>;
+export type RenameDocumentInput = z.input<typeof renameDocumentSchema>;

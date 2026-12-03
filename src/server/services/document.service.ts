@@ -10,8 +10,10 @@ import {
 import { parseWithSchema, uuidSchema } from "@/lib/validations/common";
 import {
   attachDocumentSchema,
+  renameDocumentSchema,
   uploadDocumentMetadataSchema,
   type AttachDocumentInput,
+  type RenameDocumentInput,
   type UploadDocumentMetadataInput,
 } from "@/lib/validations/document";
 import { NotFoundError, ValidationError } from "@/server/errors";
@@ -67,12 +69,14 @@ export function validatePdfFile(file: UploadPdfFileInput): void {
 }
 
 /**
- * Validates and stores a PDF document via StorageProvider, then persists metadata in PostgreSQL.
+ * Validates, stores a PDF via StorageProvider, inserts metadata in PostgreSQL,
+ * and optionally attaches the new document to an owned job application.
  */
-export async function uploadDocument(
+export async function uploadAndAttachDocument(
   userId: string,
   rawMetadata: UploadDocumentMetadataInput,
   file: UploadPdfFileInput,
+  applicationId?: string,
   deps: DocumentServiceDeps = {},
 ): Promise<DocumentRecord> {
   const db = deps.db ?? defaultDb;
@@ -81,6 +85,12 @@ export async function uploadDocument(
   const metadata = parseWithSchema(uploadDocumentMetadataSchema, rawMetadata);
   validatePdfFile(file);
 
+  let validApplicationId: string | undefined;
+  if (applicationId !== undefined && applicationId.trim().length > 0) {
+    validApplicationId = parseWithSchema(uuidSchema, applicationId);
+    await assertApplicationOwned(db, userId, validApplicationId);
+  }
+
   const safeOriginalName = path.basename(file.originalFileName.trim()) || "document.pdf";
   const stored = await storage.upload({
     buffer: file.buffer,
@@ -88,24 +98,52 @@ export async function uploadDocument(
   });
 
   try {
-    const [created] = await db
-      .insert(documents)
-      .values({
-        userId,
-        label: metadata.label,
-        docType: metadata.docType,
-        language: metadata.language,
-        originalFileName: safeOriginalName,
-        storageKey: stored.storageKey,
-        fileSizeBytes: stored.fileSizeBytes,
-      })
-      .returning();
+    return await db.transaction(async (tx) => {
+      if (validApplicationId) {
+        await assertApplicationOwned(tx, userId, validApplicationId);
+      }
 
-    return created;
+      const [created] = await tx
+        .insert(documents)
+        .values({
+          userId,
+          label: metadata.label,
+          docType: metadata.docType,
+          language: metadata.language,
+          originalFileName: safeOriginalName,
+          storageKey: stored.storageKey,
+          fileSizeBytes: stored.fileSizeBytes,
+        })
+        .returning();
+
+      if (validApplicationId) {
+        await tx
+          .insert(applicationDocuments)
+          .values({
+            applicationId: validApplicationId,
+            documentId: created.id,
+          })
+          .onConflictDoNothing();
+      }
+
+      return created;
+    });
   } catch (error) {
     await storage.delete(stored.storageKey).catch(() => undefined);
     throw error;
   }
+}
+
+/**
+ * Validates and stores a PDF document via StorageProvider, then persists metadata in PostgreSQL.
+ */
+export async function uploadDocument(
+  userId: string,
+  rawMetadata: UploadDocumentMetadataInput,
+  file: UploadPdfFileInput,
+  deps: DocumentServiceDeps = {},
+): Promise<DocumentRecord> {
+  return uploadAndAttachDocument(userId, rawMetadata, file, undefined, deps);
 }
 
 /**
@@ -209,6 +247,32 @@ export async function getDocumentDownload(
   const stream = await storage.getStream(doc.storageKey);
 
   return { document: doc, stream };
+}
+
+/**
+ * Renames an owned document's display label.
+ */
+export async function renameDocument(
+  userId: string,
+  documentId: string,
+  rawInput: RenameDocumentInput,
+  deps: DocumentServiceDeps = {},
+): Promise<DocumentRecord> {
+  const db = deps.db ?? defaultDb;
+  const validId = parseWithSchema(uuidSchema, documentId);
+  const input = parseWithSchema(renameDocumentSchema, rawInput);
+
+  const [updated] = await db
+    .update(documents)
+    .set({ label: input.label })
+    .where(and(eq(documents.id, validId), eq(documents.userId, userId)))
+    .returning();
+
+  if (!updated) {
+    throw new NotFoundError("Document not found.");
+  }
+
+  return updated;
 }
 
 /**

@@ -1,60 +1,44 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import type { z } from "zod";
-import type { JobApplication } from "@/db/schema";
+import type { ApplicationEvent, JobApplication } from "@/db/schema";
+import {
+  type ActionResult,
+  formatZodFailure,
+  handleActionError,
+} from "@/lib/action-result";
 import { requireSession } from "@/lib/session";
 import {
   createApplicationSchema,
   moveApplicationSchema,
   reorderApplicationsSchema,
+  updateApplicationSchema,
   type CreateApplicationInput,
   type MoveApplicationInput,
   type ReorderApplicationsInput,
+  type UpdateApplicationInput,
 } from "@/lib/validations/application";
 import { uuidSchema } from "@/lib/validations/common";
-import { AppError } from "@/server/errors";
+import {
+  createEventSchema,
+  updateEventSchema,
+  type CreateEventBodyInput,
+  type UpdateEventInput,
+} from "@/lib/validations/event";
 import {
   createApplication,
   deleteApplication,
   moveApplication,
   reorderApplications,
+  updateApplication,
 } from "@/server/services/application.service";
+import {
+  createEvent,
+  deleteEvent,
+  updateEvent,
+} from "@/server/services/event.service";
 
-export type ActionResult<T> =
-  | { success: true; data: T }
-  | { success: false; error: string; fieldErrors?: Record<string, string[]> };
-
-function formatZodFailure(error: z.ZodError): {
-  error: string;
-  fieldErrors: Record<string, string[]>;
-} {
-  const fieldErrors: Record<string, string[]> = {};
-  for (const issue of error.issues) {
-    const key = issue.path.length > 0 ? String(issue.path[0]) : "_form";
-    if (!fieldErrors[key]) {
-      fieldErrors[key] = [];
-    }
-    fieldErrors[key].push(issue.message);
-  }
-  const firstIssue = error.issues[0];
-  const message = firstIssue
-    ? firstIssue.message
-    : "Please review the highlighted fields and try again.";
-
-  return { error: message, fieldErrors };
-}
-
-function handleActionError(error: unknown): { success: false; error: string } {
-  if (error instanceof AppError) {
-    return { success: false, error: error.message };
-  }
-  console.error("[workspace/actions] Unexpected error:", error);
-  return {
-    success: false,
-    error: "Something went wrong while saving your changes. Please try again.",
-  };
-}
+export type { ActionResult };
 
 /**
  * Validates input and creates a new job application owned by the authenticated user.
@@ -77,7 +61,42 @@ export async function createApplicationAction(
     revalidatePath("/");
     return { success: true, data: created };
   } catch (error) {
-    return handleActionError(error);
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Updates metadata fields, job description snapshot, or notes for an owned job application.
+ */
+export async function updateApplicationAction(
+  applicationId: string,
+  input: UpdateApplicationInput,
+): Promise<ActionResult<JobApplication>> {
+  const session = await requireSession();
+  const parsedId = uuidSchema.safeParse(applicationId);
+
+  if (!parsedId.success) {
+    return { success: false, error: "Invalid application ID." };
+  }
+
+  const parsedInput = updateApplicationSchema.safeParse(input);
+  if (!parsedInput.success) {
+    return {
+      success: false,
+      ...formatZodFailure(parsedInput.error),
+    };
+  }
+
+  try {
+    const updated = await updateApplication(
+      session.user.id,
+      parsedId.data,
+      parsedInput.data,
+    );
+    revalidatePath("/");
+    return { success: true, data: updated };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
   }
 }
 
@@ -103,7 +122,7 @@ export async function updateApplicationStatusAction(
     revalidatePath("/");
     return { success: true, data: updated };
   } catch (error) {
-    return handleActionError(error);
+    return handleActionError(error, "workspace/actions");
   }
 }
 
@@ -129,7 +148,7 @@ export async function reorderApplicationsAction(
     revalidatePath("/");
     return { success: true, data: updated };
   } catch (error) {
-    return handleActionError(error);
+    return handleActionError(error, "workspace/actions");
   }
 }
 
@@ -152,8 +171,95 @@ export async function deleteApplicationAction(
   try {
     await deleteApplication(session.user.id, parsedId.data);
     revalidatePath("/");
+    revalidatePath("/documents");
     return { success: true, data: { id: parsedId.data } };
   } catch (error) {
-    return handleActionError(error);
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Logs a new timeline event on an owned job application.
+ */
+export async function createEventAction(
+  applicationId: string,
+  input: CreateEventBodyInput,
+): Promise<ActionResult<ApplicationEvent>> {
+  const session = await requireSession();
+  const parsed = createEventSchema.safeParse({
+    ...input,
+    applicationId,
+  });
+
+  if (!parsed.success) {
+    return {
+      success: false,
+      ...formatZodFailure(parsed.error),
+    };
+  }
+
+  try {
+    const created = await createEvent(session.user.id, parsed.data);
+    revalidatePath("/");
+    return { success: true, data: created };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Updates an existing timeline event after verifying session and application ownership.
+ */
+export async function updateEventAction(
+  eventId: string,
+  input: UpdateEventInput,
+): Promise<ActionResult<ApplicationEvent>> {
+  const session = await requireSession();
+  const parsedId = uuidSchema.safeParse(eventId);
+
+  if (!parsedId.success) {
+    return { success: false, error: "Invalid event ID." };
+  }
+
+  const parsedInput = updateEventSchema.safeParse(input);
+  if (!parsedInput.success) {
+    return {
+      success: false,
+      ...formatZodFailure(parsedInput.error),
+    };
+  }
+
+  try {
+    const updated = await updateEvent(
+      session.user.id,
+      parsedId.data,
+      parsedInput.data,
+    );
+    revalidatePath("/");
+    return { success: true, data: updated };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Deletes an existing timeline event after verifying session and ownership.
+ */
+export async function deleteEventAction(
+  eventId: string,
+): Promise<ActionResult<{ id: string }>> {
+  const session = await requireSession();
+  const parsedId = uuidSchema.safeParse(eventId);
+
+  if (!parsedId.success) {
+    return { success: false, error: "Invalid event ID." };
+  }
+
+  try {
+    await deleteEvent(session.user.id, parsedId.data);
+    revalidatePath("/");
+    return { success: true, data: { id: parsedId.data } };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
   }
 }

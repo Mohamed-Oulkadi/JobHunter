@@ -5,7 +5,8 @@
 - **Database:** PostgreSQL 16 + Drizzle ORM (`drizzle-orm/node-postgres` + `pg`)
 - **Authentication:** Better Auth (`drizzleAdapter` for PostgreSQL + `emailAndPassword` + `nextCookies`)
 - **Validation:** Zod schemas under `src/lib/validations/`
-- **Storage:** `StorageProvider` abstraction under `src/server/storage/` (`LocalStorageProvider` writing to `./uploads`)
+- **Storage:** `StorageProvider` abstraction under `src/server/storage/` (`LocalStorageProvider` writing to `./uploads` locally or `/app/uploads` in Docker)
+- **Packaging:** Multi-stage `Dockerfile` (`node:22-alpine`, non-root `nextjs` user) + `docker-compose.yml` (`app` + `postgres` services with persistent volumes)
 - **Testing:** Vitest integration/unit test suite under `src/server/services/__tests__/`
 
 ---
@@ -13,31 +14,51 @@
 ## 2. Directory Structure & Strict Layering
 
 ```text
+scripts/
+└── migrate.mjs                   # Container-safe Drizzle SQL migration runner
+
 src/
-├── proxy.ts                  # Next.js 16 optimistic session cookie gate for /, /documents
-├── app/                      # Route handlers, layouts, pages, Server Actions
-│   ├── api/auth/[...all]/    # Better Auth HTTP handler
-│   ├── (auth)/               # Public auth routes (/login, /register)
-│   └── (workspace)/          # Authenticated routes (/, /documents)
-├── components/               # Client & presentational UI components (NO direct DB queries)
+├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /documents
+├── app/                          # Route handlers, layouts, pages, Server Actions
+│   ├── api/
+│   │   ├── auth/[...all]/        # Better Auth HTTP handler
+│   │   ├── applications/export/  # GET authenticated RFC 4180 CSV export
+│   │   └── documents/
+│   │       ├── upload/           # POST multipart PDF upload (max 5MB, %PDF-)
+│   │       └── [id]/             # GET authenticated PDF streaming (?download=1 optional)
+│   ├── (auth)/                   # Public auth routes (/login, /register)
+│   └── (workspace)/              # Authenticated routes & Server Actions
+│       ├── actions.ts            # Application & timeline event Server Actions
+│       ├── page.tsx              # Pipeline dashboard (KPI bar, Kanban/Table, Drawer)
+│       └── documents/
+│           ├── actions.ts        # Document rename, delete, attach, detach actions
+│           └── page.tsx          # Reusable PDF Document Library (/documents)
+├── components/
+│   ├── ui/                       # Presentational Radix + Tailwind primitives (Sheet, Dialog, Tabs, etc.)
+│   ├── documents/                # Shared PDF upload form, PDF preview modal, Document Library client
+│   └── workspace/                # KPI bar, toolbar, Kanban board, table, Quick-Create modal, Detail Drawer
 ├── db/
-│   ├── index.ts              # Singleton pg.Pool + Drizzle instance
-│   ├── seed.ts               # Idempotent development seed script
-│   └── schema/               # Better Auth & domain Drizzle table definitions
+│   ├── index.ts                  # Singleton pg.Pool + Drizzle instance
+│   ├── seed.ts                   # Idempotent development seed script
+│   └── schema/                   # Better Auth & domain Drizzle table definitions
 ├── lib/
-│   ├── env.ts                # Zod-validated server env loader
-│   ├── auth.ts               # Better Auth server instance
-│   ├── auth-client.ts        # Better Auth React client SDK
-│   ├── session.ts            # getOptionalSession(), requireSession(), requireAuthUser()
-│   └── validations/          # Shared Zod input/filter validation schemas
+│   ├── action-result.ts          # Typed ActionResult<T>, Zod & AppError formatters
+│   ├── api-response.ts           # Route Handler JSON error mapper + Content-Disposition sanitizer
+│   ├── csv.ts                    # RFC 4180 CSV serializer + formula injection neutralization
+│   ├── env.ts                    # Zod-validated server env loader
+│   ├── auth.ts                   # Better Auth server instance
+│   ├── auth-client.ts            # Better Auth React client SDK
+│   ├── session.ts                # getOptionalSession(), requireSession(), requireAuthUser()
+│   ├── workspace/constants.ts    # Status/event/doc metadata, filtering, sorting, CSV URL builders
+│   └── validations/              # Shared Zod input/filter validation schemas
 └── server/
-    ├── errors.ts             # Typed domain errors (NotFoundError, ValidationError, UnauthorizedError)
-    ├── storage/              # StorageProvider interface + LocalStorageProvider
-    └── services/             # Pure server-side business logic & user-scoped DB queries
+    ├── errors.ts                 # Typed domain errors (NotFoundError, ValidationError, UnauthorizedError)
+    ├── storage/                  # StorageProvider interface + LocalStorageProvider
+    └── services/                 # Pure server-side business logic & user-scoped DB queries
 ```
 
 **Call Flow Rule:**
-`UI Components (src/components/)` -> `Server Actions (src/app/**/actions.ts) / Route Handlers` (Zod validation + `requireAuthUser()`) -> `Domain Services (src/server/services/)` (`userId`-scoped Drizzle queries + `StorageProvider`).
+`UI Components (src/components/)` -> `Server Actions (src/app/**/actions.ts)` / `Route Handlers (src/app/api/**)` (Zod validation + `requireSession()` or `requireAuthUser()`) -> `Domain Services (src/server/services/)` (`userId`-scoped Drizzle queries + `StorageProvider`).
 
 ---
 
@@ -61,11 +82,12 @@ src/
 
 ---
 
-## 4. Security & Storage Boundaries
+## 4. Security, Streaming & Export Boundaries
 
-1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` / `requireAuthUser()`. Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` on mutations to avoid leaking resource existence.
+1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` (Pages/Server Actions) or `requireAuthUser()` (Route Handlers returning HTTP `401` JSON). Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` (`404`) on mutations to avoid leaking resource existence.
 2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/` and `/documents` to `/login`. All protected Server Components, Server Actions, and Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`.
-3. **File Upload Security:** `document.service.ts` enforces `application/pdf` MIME type, exact `%PDF-` magic bytes at offset 0, and a `5 * 1024 * 1024` byte (5 MB) limit prior to writing to disk. `LocalStorageProvider` generates UUID storage keys under `./uploads` (never raw filenames and never inside `public/`) and validates keys against path traversal.
+3. **File Upload & Streaming Security:** `document.service.ts` enforces `application/pdf` MIME type, exact `%PDF-` magic bytes at offset 0, and a strict `5 * 1024 * 1024` byte (5 MB) limit prior to writing to disk. `LocalStorageProvider` generates UUID storage keys under `STORAGE_LOCAL_DIR` (`./uploads` or `/app/uploads`, never inside `public/`) and rejects path traversal. `GET /api/documents/[id]` verifies ownership and streams with `Content-Type: application/pdf`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and sanitized `Content-Disposition` (`inline` or `attachment` when `?download=1`).
+4. **CSV Export Safety:** `GET /api/applications/export` honors active pipeline filters (`q`, `status`, `workMode`, `minPriority`, `showClosed`) and linked document labels, escaping cells per RFC 4180 and prefixing string values starting with `=`, `+`, `-`, `@`, tab, or CR with `'` (`src/lib/csv.ts`) to prevent spreadsheet formula injection.
 
 ---
 
