@@ -8,13 +8,16 @@ import {
   WORK_MODES,
   type ApplicationStatus,
   type JobApplication,
+  type OutreachTemplateRecord,
   type WorkMode,
 } from "@/db/schema";
+import type { OutreachVariables } from "@/lib/templates/render-outreach";
 import type {
   ActionableFollowUpItem,
   ApplicationDetail,
   JobApplicationListItem,
 } from "@/server/services/application.service";
+import type { ContactWithApplications } from "@/server/services/contact.service";
 import type { DocumentWithUsage } from "@/server/services/document.service";
 import type { ApplicationTailoringState } from "@/server/services/matching.service";
 import type { DashboardMetrics } from "@/server/services/metrics.service";
@@ -120,6 +123,12 @@ interface WorkspaceShellProps {
   selectedApplication: ApplicationDetail | null;
   selectedApplicationFit: ApplicationTailoringState | null;
   userDocuments: DocumentWithUsage[];
+  userContacts: ContactWithApplications[];
+  outreachTemplates: OutreachTemplateRecord[];
+  outreachUserContext: Pick<
+    OutreachVariables,
+    "myName" | "myHeadline" | "linkedinUrl"
+  >;
 }
 
 export function WorkspaceShell({
@@ -132,6 +141,9 @@ export function WorkspaceShell({
   selectedApplication,
   selectedApplicationFit,
   userDocuments,
+  userContacts,
+  outreachTemplates,
+  outreachUserContext,
 }: WorkspaceShellProps) {
   const [followUpQueueOpen, setFollowUpQueueOpen] = useState(
     actionableFollowUps.length > 0,
@@ -339,14 +351,22 @@ export function WorkspaceShell({
   }, []);
 
   const handleCreated = useCallback((created: JobApplication) => {
-    setApplications((prev) => [...prev, { ...created, matchScore: null }]);
+    setApplications((prev) => [
+      ...prev,
+      { ...created, matchScore: null, hasReferral: false, contactCount: 0 },
+    ]);
   }, []);
 
   const handleApplicationUpdated = useCallback((updated: JobApplication) => {
     setApplications((prev) =>
       prev.map((item) =>
         item.id === updated.id
-          ? { ...updated, matchScore: item.matchScore }
+          ? {
+              ...updated,
+              matchScore: item.matchScore,
+              hasReferral: item.hasReferral,
+              contactCount: item.contactCount,
+            }
           : item,
       ),
     );
@@ -357,6 +377,19 @@ export function WorkspaceShell({
       setApplications((prev) =>
         prev.map((item) =>
           item.id === applicationId ? { ...item, matchScore } : item,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleContactsUpdated = useCallback(
+    (applicationId: string, hasReferral: boolean, contactCount: number) => {
+      setApplications((prev) =>
+        prev.map((item) =>
+          item.id === applicationId
+            ? { ...item, hasReferral, contactCount }
+            : item,
         ),
       );
     },
@@ -486,7 +519,12 @@ export function WorkspaceShell({
       setApplications((prev) =>
         prev.map((app) =>
           app.id === result.data.application.id
-            ? { ...result.data.application, matchScore: app.matchScore }
+            ? {
+                ...result.data.application,
+                matchScore: app.matchScore,
+                hasReferral: app.hasReferral,
+                contactCount: app.contactCount,
+              }
             : app,
         ),
       );
@@ -508,7 +546,12 @@ export function WorkspaceShell({
       setApplications((prev) =>
         prev.map((app) =>
           app.id === result.data.application.id
-            ? { ...result.data.application, matchScore: app.matchScore }
+            ? {
+                ...result.data.application,
+                matchScore: app.matchScore,
+                hasReferral: app.hasReferral,
+                contactCount: app.contactCount,
+              }
             : app,
         ),
       );
@@ -598,10 +641,14 @@ export function WorkspaceShell({
         applicationFit={selectedApplicationFit}
         fallbackApplication={fallbackSelectedApplication}
         allDocuments={userDocuments}
+        allContacts={userContacts}
+        outreachTemplates={outreachTemplates}
+        outreachUserContext={outreachUserContext}
         todayIso={todayIso}
         onClose={handleCloseDrawer}
         onApplicationUpdated={handleApplicationUpdated}
         onMatchScoreUpdated={handleMatchScoreUpdated}
+        onContactsUpdated={handleContactsUpdated}
         onApplicationDeleted={handleApplicationDeleted}
       />
     </div>

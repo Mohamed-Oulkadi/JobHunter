@@ -2,7 +2,14 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { AlertTriangle, Calendar, GripVertical, MapPin, Star } from "lucide-react";
+import {
+  AlertTriangle,
+  Calendar,
+  GripVertical,
+  MapPin,
+  Star,
+  UserCheck,
+} from "lucide-react";
 import {
   WORK_MODE_META,
   formatIsoCalendarDate,
@@ -77,6 +84,16 @@ function CardBodyDetails({
             className={cn("px-1.5 py-0 text-[11px] tabular-nums", scoreMeta.badgeClass)}
           >
             {scoreMeta.compactLabel} fit
+          </Badge>
+        ) : null}
+        {application.hasReferral ? (
+          <Badge
+            variant="outline"
+            data-testid={`card-referral-badge-${application.id}`}
+            className="border-purple-200 bg-purple-50 px-1.5 py-0 text-[11px] text-purple-700 dark:border-purple-900 dark:bg-purple-950/50 dark:text-purple-300"
+          >
+            <UserCheck className="size-3" />
+            Referral
           </Badge>
         ) : null}
         {application.location ? (

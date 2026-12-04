@@ -7,10 +7,15 @@ import {
   getApplicationById,
   listApplications,
 } from "@/server/services/application.service";
+import {
+  listContacts,
+  listTemplates,
+} from "@/server/services/contact.service";
 import { listDocuments } from "@/server/services/document.service";
 import { currentTimestampMs, todayIsoDate } from "@/server/services/helpers";
 import { getTailoringForApplication } from "@/server/services/matching.service";
 import { getDashboardMetrics } from "@/server/services/metrics.service";
+import { getFullProfile } from "@/server/services/profile.service";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 
 interface WorkspaceHomePageProps {
@@ -53,6 +58,9 @@ export default async function WorkspaceHomePage({
     metrics,
     applications,
     userDocuments,
+    userContacts,
+    outreachTemplates,
+    fullProfile,
     selectedApplication,
     selectedApplicationFit,
     actionableFollowUps,
@@ -63,6 +71,9 @@ export default async function WorkspaceHomePage({
       sortOrder: "asc",
     }),
     listDocuments(session.user.id),
+    listContacts(session.user.id),
+    listTemplates(session.user.id),
+    getFullProfile(session.user.id),
     validAppId
       ? getApplicationById(session.user.id, validAppId)
       : Promise.resolve(null),
@@ -87,6 +98,13 @@ export default async function WorkspaceHomePage({
         selectedApplication={selectedApplication}
         selectedApplicationFit={selectedApplicationFit}
         userDocuments={userDocuments}
+        userContacts={userContacts}
+        outreachTemplates={outreachTemplates}
+        outreachUserContext={{
+          myName: session.user.name ?? "",
+          myHeadline: fullProfile.profile?.headline ?? null,
+          linkedinUrl: fullProfile.profile?.linkedinUrl ?? null,
+        }}
       />
     </Suspense>
   );

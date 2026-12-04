@@ -16,13 +16,16 @@ import {
 } from "drizzle-orm";
 import { db as defaultDb, type DbClient } from "@/db";
 import {
+  applicationContacts,
   applicationDocuments,
   applicationEvents,
   applicationTailoring,
+  contacts,
   documents,
   jobApplications,
   type ApplicationEvent,
   type ApplicationStatus,
+  type ContactRecord,
   type DocumentRecord,
   type JobApplication,
 } from "@/db/schema";
@@ -45,7 +48,12 @@ import {
   uuidSchema,
 } from "@/lib/validations/common";
 import { NotFoundError, ValidationError } from "@/server/errors";
-import { assertApplicationOwned, todayIsoDate, type ServiceDeps } from "./helpers";
+import {
+  assertApplicationOwned,
+  escapeLikePattern,
+  todayIsoDate,
+  type ServiceDeps,
+} from "./helpers";
 
 export type ActionableFollowUpReason = "OVERDUE" | "DUE_TODAY" | "STALE";
 
@@ -61,13 +69,21 @@ export interface FollowUpMutationResult {
   event: ApplicationEvent | null;
 }
 
+export type LinkedApplicationContact = ContactRecord & {
+  roleInProcess: string | null;
+  linkedAt: Date;
+};
+
 export type JobApplicationListItem = JobApplication & {
   matchScore: number | null;
+  hasReferral: boolean;
+  contactCount: number;
 };
 
 export type ApplicationDetail = JobApplicationListItem & {
   events: ApplicationEvent[];
   documents: DocumentRecord[];
+  contacts: LinkedApplicationContact[];
 };
 
 export interface ApplicationCsvRow {
@@ -114,10 +130,6 @@ function buildPrimaryOrder(
   }
   const sortColumn = SORT_COLUMNS[sortBy];
   return sortOrder === "desc" ? desc(sortColumn) : asc(sortColumn);
-}
-
-function escapeLikePattern(term: string): string {
-  return term.replace(/[\\%_]/g, "\\$&");
 }
 
 async function applySavedToAppliedTransition(
@@ -198,7 +210,7 @@ function buildFilterConditions(
 
 /**
  * Lists job applications owned by the verified user with optional filtering, sorting,
- * and persisted fit score projection.
+ * persisted fit score projection, and single-query contact/referral aggregation.
  */
 export async function listApplications(
   userId: string,
@@ -210,10 +222,32 @@ export async function listApplications(
   const conditions = buildFilterConditions(userId, filters);
   const primaryOrder = buildPrimaryOrder(filters.sortBy, filters.sortOrder);
 
+  const contactStats = db
+    .select({
+      applicationId: applicationContacts.applicationId,
+      contactCount: sql<number>`count(${contacts.id})::int`.as("contact_count"),
+      hasReferral:
+        sql<boolean>`coalesce(bool_or(${contacts.relationship} = 'REFERRAL'), false)`.as(
+          "has_referral",
+        ),
+    })
+    .from(applicationContacts)
+    .innerJoin(
+      contacts,
+      and(
+        eq(applicationContacts.contactId, contacts.id),
+        eq(contacts.userId, userId),
+      ),
+    )
+    .groupBy(applicationContacts.applicationId)
+    .as("contact_stats");
+
   return db
     .select({
       ...getTableColumns(jobApplications),
       matchScore: applicationTailoring.matchScore,
+      hasReferral: sql<boolean>`coalesce(${contactStats.hasReferral}, false)`,
+      contactCount: sql<number>`coalesce(${contactStats.contactCount}, 0)::int`,
     })
     .from(jobApplications)
     .leftJoin(
@@ -223,13 +257,14 @@ export async function listApplications(
         eq(applicationTailoring.userId, userId),
       ),
     )
+    .leftJoin(contactStats, eq(contactStats.applicationId, jobApplications.id))
     .where(and(...conditions))
     .orderBy(primaryOrder, desc(jobApplications.updatedAt));
 }
 
 /**
  * Retrieves a single job application with its persisted match score, timeline events,
- * and linked documents.
+ * linked documents, and linked CRM contacts.
  */
 export async function getApplicationById(
   userId: string,
@@ -259,7 +294,7 @@ export async function getApplicationById(
     return null;
   }
 
-  const [events, linkedDocs] = await Promise.all([
+  const [events, linkedDocs, linkedContacts] = await Promise.all([
     db
       .select()
       .from(applicationEvents)
@@ -276,12 +311,40 @@ export async function getApplicationById(
         ),
       )
       .orderBy(desc(documents.uploadedAt)),
+    db
+      .select({
+        contact: contacts,
+        roleInProcess: applicationContacts.roleInProcess,
+        linkedAt: applicationContacts.linkedAt,
+      })
+      .from(applicationContacts)
+      .innerJoin(contacts, eq(applicationContacts.contactId, contacts.id))
+      .where(
+        and(
+          eq(applicationContacts.applicationId, validId),
+          eq(contacts.userId, userId),
+        ),
+      )
+      .orderBy(asc(contacts.fullName)),
   ]);
+
+  const mappedContacts: LinkedApplicationContact[] = linkedContacts.map(
+    (row) => ({
+      ...row.contact,
+      roleInProcess: row.roleInProcess,
+      linkedAt: row.linkedAt,
+    }),
+  );
 
   return {
     ...application,
+    hasReferral: mappedContacts.some(
+      (contact) => contact.relationship === "REFERRAL",
+    ),
+    contactCount: mappedContacts.length,
     events,
     documents: linkedDocs.map((row) => row.document),
+    contacts: mappedContacts,
   };
 }
 

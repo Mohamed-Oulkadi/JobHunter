@@ -7,7 +7,7 @@
 - **Validation:** Zod schemas under `src/lib/validations/`
 - **Storage:** `StorageProvider` abstraction under `src/server/storage/` (`LocalStorageProvider` writing to `./uploads` locally or `/app/uploads` in Docker)
 - **Packaging:** Multi-stage `Dockerfile` (`node:22-alpine`, non-root `nextjs` user) + `docker-compose.yml` (`app` + `postgres` services with persistent volumes)
-- **Testing:** Vitest integration/unit test suite under `src/server/services/__tests__/`, `src/server/tailoring/__tests__/`, and `src/lib/matching/__tests__/`
+- **Testing:** Vitest integration/unit test suite under `src/server/services/__tests__/`, `src/server/tailoring/__tests__/`, `src/lib/matching/__tests__/`, and `src/lib/templates/__tests__/`
 
 ---
 
@@ -18,7 +18,7 @@ scripts/
 └── migrate.mjs                   # Container-safe Drizzle SQL migration runner
 
 src/
-├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /documents, /profile, /settings
+├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /contacts, /documents, /profile, /settings
 ├── app/                          # Route handlers, layouts, pages, Server Actions
 │   ├── api/
 │   │   ├── auth/[...all]/        # Better Auth HTTP handler
@@ -33,6 +33,9 @@ src/
 │   └── (workspace)/              # Authenticated routes & Server Actions
 │       ├── actions.ts            # Application, timeline event, follow-up/ghosted, fit analysis, and tailoring draft Server Actions
 │       ├── page.tsx              # Pipeline dashboard (KPI bar, Needs Attention queue, Kanban/Table, Drawer)
+│       ├── contacts/
+│       │   ├── actions.ts        # Contact CRUD, template CRUD, application linking, and outreach logging Server Actions
+│       │   └── page.tsx          # Recruiter & Referral CRM Directory + Outreach Templates (/contacts)
 │       ├── documents/
 │       │   ├── actions.ts        # Document rename, delete, attach, detach actions
 │       │   └── page.tsx          # Reusable PDF Document Library (/documents)
@@ -44,15 +47,16 @@ src/
 │           └── page.tsx          # Integrations & One-Click Browser Bookmarklet (/settings)
 ├── components/
 │   ├── ui/                       # Presentational Radix + Tailwind primitives (Sheet, Dialog, Tabs, etc.)
+│   ├── contacts/                 # Contacts Directory, Contact form dialog, and Outreach Templates editor with variable chips
 │   ├── documents/                # Shared PDF upload form, PDF preview modal, Document Library client
 │   ├── matching/                 # XSS-safe <HighlightedText /> renderer (zero dangerouslySetInnerHTML)
 │   ├── profile/                  # Master Career Profile header, Skills Matrix, Experience & Projects timeline
 │   ├── settings/                 # Personal API Key management & Bookmarklet configurator
-│   └── workspace/                # KPI bar, Needs Attention follow-up queue, toolbar, Kanban board, table, Quick-Create modal, Detail Drawer (with Fit & Tailoring tab)
+│   └── workspace/                # KPI bar, Needs Attention queue, toolbar, Kanban board (with Referral badge), table, Quick-Create modal, Detail Drawer (Fit & Tailoring, Contacts & Outreach Generator)
 ├── db/
 │   ├── index.ts                  # Singleton pg.Pool + Drizzle instance
 │   ├── seed.ts                   # Idempotent development seed script
-│   └── schema/                   # Better Auth & domain Drizzle table definitions (`applications`, `profile`, `api-keys`, `tailoring`)
+│   └── schema/                   # Better Auth & domain Drizzle table definitions (`applications`, `profile`, `api-keys`, `tailoring`, `contacts`)
 ├── lib/
 │   ├── action-result.ts          # Typed ActionResult<T>, Zod & AppError formatters
 │   ├── api-response.ts           # Route Handler JSON error mapper + Content-Disposition sanitizer
@@ -61,16 +65,18 @@ src/
 │   ├── auth.ts                   # Better Auth server instance
 │   ├── auth-client.ts            # Better Auth React client SDK
 │   ├── session.ts                # getOptionalSession(), requireSession(), requireAuthUser()
+│   ├── contacts/constants.ts     # Contact relationship & outreach template category UI metadata
 │   ├── ingest/bookmarklet.ts     # Client bookmarklet snippet generator
 │   ├── matching/                 # Pure canonical keyword extractor & boundary-safe XSS highlight tokenizer
 │   ├── profile/constants.ts      # Experience entry type & skill category/proficiency UI metadata
+│   ├── templates/                # Pure whitelisted `{{variable}}` outreach template renderer (`renderOutreachTemplate`)
 │   ├── workspace/constants.ts    # Status/event/doc metadata, filtering, sorting, CSV URL builders
-│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, `ingest.schema.ts`, `tailoring.schema.ts`, etc.)
+│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, `ingest.schema.ts`, `tailoring.schema.ts`, `contacts.schema.ts`, etc.)
 └── server/
     ├── errors.ts                 # Typed domain errors (`NotFoundError`, `ValidationError`, `JobScrapeBlockedError`, `UnauthorizedError`)
     ├── storage/                  # StorageProvider interface + LocalStorageProvider
     ├── tailoring/                # Pluggable TailoringGenerator interface + offline DeterministicTailoringGenerator
-    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`, `api-key`, `job-parser`, `matching`, `tailoring`)
+    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`, `api-key`, `job-parser`, `matching`, `tailoring`, `contact`)
 ```
 
 **Call Flow Rule:**
@@ -86,7 +92,7 @@ src/
 - `account` (`id: text PK`, `account_id`, `provider_id`, `user_id -> user.id CASCADE`, OAuth tokens, `password`, `created_at`, `updated_at`)
 - `verification` (`id: text PK`, `identifier`, `value`, `expires_at`, `created_at`, `updated_at`)
 
-### Domain Tables (`src/db/schema/applications.ts`, `src/db/schema/profile.ts`, `src/db/schema/api-keys.ts`, `src/db/schema/tailoring.ts`)
+### Domain Tables (`src/db/schema/applications.ts`, `src/db/schema/profile.ts`, `src/db/schema/api-keys.ts`, `src/db/schema/tailoring.ts`, `src/db/schema/contacts.ts`)
 - `job_applications` (`id: uuid PK`, `user_id -> user.id CASCADE`, `company_name`, `role_title`, `status`, `work_mode`, `location`, `salary_min`, `salary_max`, `currency`, `job_url`, `job_description_snapshot`, `priority_rating`, `applied_date`, `next_follow_up_date`, `notes`, `board_order`, `created_at`, `updated_at`)
   - Indexes: `user_id`, `status`, composite `(user_id, status, board_order)`
 - `application_events` (`id: uuid PK`, `application_id -> job_applications.id CASCADE`, `event_type`, `title`, `details`, `event_date`, `created_at`)
@@ -104,18 +110,25 @@ src/
   - Indexes: `user_id`
 - `application_tailoring` (`id: uuid PK`, `application_id unique -> job_applications.id CASCADE`, `user_id -> user.id CASCADE`, `match_score`, `extracted_keywords jsonb`, `matched_skills jsonb`, `missing_skills jsonb`, `recommended_bullet_ids jsonb`, `tailored_summary`, `cover_letter_draft`, `analyzed_at`, `updated_at`)
   - Indexes: unique `application_id`, `user_id`
+- `contacts` (`id: uuid PK`, `user_id -> user.id CASCADE`, `full_name`, `company_name`, `job_title`, `relationship`, `email`, `linkedin_url`, `last_contacted_at`, `notes`, `created_at`, `updated_at`)
+  - Indexes: `user_id`, `company_name`
+- `application_contacts` (`application_id -> job_applications.id CASCADE`, `contact_id -> contacts.id CASCADE`, `role_in_process`, `linked_at`, composite PK `(application_id, contact_id)`)
+  - Indexes: `contact_id`
+- `outreach_templates` (`id: uuid PK`, `user_id -> user.id CASCADE`, `name`, `category`, `subject_template`, `body_template`, `created_at`, `updated_at`)
+  - Indexes: `user_id`
 
 ---
 
 ## 4. Security, Streaming & Export Boundaries
 
-1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` (Pages/Server Actions), `requireAuthUser()` (Session Route Handlers returning HTTP `401` JSON), or `verifyApiKey()` (Bearer token on `/api/ingest/clip`). Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` (`404`) on mutations to avoid leaking resource existence.
-2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/`, `/documents`, `/profile`, and `/settings` to `/login`. All protected Server Components, Server Actions, and session Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`. `/api/ingest/clip` is intentionally excluded from `proxy.ts` because it authenticates exclusively via Bearer Personal API Key headers.
+1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` (Pages/Server Actions), `requireAuthUser()` (Session Route Handlers returning HTTP `401` JSON), or `verifyApiKey()` (Bearer token on `/api/ingest/clip`). Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` (`404`) on mutations to avoid leaking resource existence. Cross-entity joins (`application_documents`, `application_contacts`) verify `userId` ownership of both entities inside a transaction before linking or unlinking.
+2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/`, `/contacts`, `/documents`, `/profile`, and `/settings` to `/login`. All protected Server Components, Server Actions, and session Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`. `/api/ingest/clip` is intentionally excluded from `proxy.ts` because it authenticates exclusively via Bearer Personal API Key headers.
 3. **File Upload & Streaming Security:** `document.service.ts` enforces `application/pdf` MIME type, exact `%PDF-` magic bytes at offset 0, and a strict `5 * 1024 * 1024` byte (5 MB) limit prior to writing to disk. `LocalStorageProvider` generates UUID storage keys under `STORAGE_LOCAL_DIR` (`./uploads` or `/app/uploads`, never inside `public/`) and rejects path traversal. `GET /api/documents/[id]` verifies ownership and streams with `Content-Type: application/pdf`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and sanitized `Content-Disposition` (`inline` or `attachment` when `?download=1`).
 4. **CSV Export Safety:** `GET /api/applications/export` honors active pipeline filters (`q`, `status`, `workMode`, `minPriority`, `showClosed`) and linked document labels, escaping cells per RFC 4180 and prefixing string values starting with `=`, `+`, `-`, `@`, tab, or CR with `'` (`src/lib/csv.ts`) to prevent spreadsheet formula injection.
 5. **SSRF-Safe Job URL Parsing (`job-parser.service.ts`):** `POST /api/ingest/parse-url` validates URLs with `assertSafePublicUrl()` prior to every network request and redirect hop (`redirect: "manual"`, max 3 hops): only `http:`/`https:` schemes without embedded credentials are permitted, internal hostnames (`localhost`, `*.local`, `*.internal`) are rejected, and all `dns.lookup(..., { all: true })` IPv4/IPv6 results are verified against loopback, RFC 1918, CGNAT, link-local / cloud metadata (`169.254.169.254`), ULA, multicast, and IPv4-mapped IPv6 ranges. Fetches enforce an 8-second timeout and 2 MB body cap.
 6. **Personal API Keys & Scoped CORS Ingestion (`api-key.service.ts`):** Raw tokens (`jtc_live_<64 hex>`) are displayed once upon creation and persisted exclusively as SHA-256 hex digests (`api_keys.key_hash`). Scoped CORS (`Access-Control-Allow-Origin: *`, `POST, OPTIONS`) is restricted solely to `/api/ingest/clip`, which authenticates Bearer tokens via `verifyApiKey()`, normalizes URLs to prevent duplicates (`findDuplicateByUrl`), and creates new roles in `SAVED`.
 7. **XSS-Safe Job Snapshot & Bullet Highlighting (`src/lib/matching/highlight.ts` + `<HighlightedText />`):** Untrusted scraped `job_description_snapshot` text and experience bullets are tokenized into pure text segments and rendered strictly through React text nodes and `<mark>` elements; `dangerouslySetInnerHTML` and raw HTML string assembly are prohibited.
+8. **Safe Outreach Template Substitution (`src/lib/templates/render-outreach.ts`):** `renderOutreachTemplate()` performs whitelisted `{{variableName}}` placeholder substitution using an explicit `Map` lookup (never `eval`, dynamic code execution, or plain-object prototype indexing). Unknown or prototype-like tokens such as `{{constructor}}` are left untouched as inert text, and missing optional fields apply deterministic fallbacks (`contactFirstName` -> `"there"`, `myHeadline` -> `"Software Engineer"`).
 
 ---
 
@@ -153,4 +166,9 @@ src/
 - **Strategy Boundary (`TailoringGenerator`):** Domain services (`matching.service.ts`, `tailoring.service.ts`) depend strictly on the vendor-neutral `TailoringGenerator` interface, defaulting to the offline `DeterministicTailoringGenerator` (`deterministic-v1`).
 - **Deterministic Fit Scoring & Persistence (`analyzeApplicationFit`, `getTailoringForApplication`):** Combines declared `profile_skills` (`CORE` `1.0`, `FAMILIAR` `0.75`) and `profile_experiences[].skillsUsed` (`0.75`) against extracted JD keywords into a `0–100` `matchScore`, `matchedSkills`/`missingSkills` gap breakdown, and top ranked `recommendedBullets`, persisting results in `application_tailoring`. Empty `jobDescriptionSnapshot` values throw `ValidationError`; re-analysis preserves manually saved drafts.
 - **Draft Persistence & Skill Promotion (`generateApplicationDrafts`, `saveTailoringDrafts`, `promoteMissingSkillToProfile`):** Synthesizes or persists role-specific `tailoredSummary` and `coverLetterDraft` edits in `application_tailoring`, and allows one-click promotion of missing keywords directly into `profile_skills` with automatic fit score recalculation.
-- **Workspace Integration (`application.service.ts`):** `listApplications` and `getApplicationById` left-join `application_tailoring` to project nullable `matchScore` onto Kanban cards, sortable Table View (`Match %` with `NULLS LAST`), and the Application Drawer header.
+- **Workspace Integration (`application.service.ts`):** `listApplications` and `getApplicationById` left-join `application_tailoring` and a grouped `application_contacts` + `contacts` subquery to project nullable `matchScore`, `hasReferral`, and `contactCount` onto Kanban cards, sortable Table View (`Match %` with `NULLS LAST`), and the Application Drawer header without N+1 queries.
+
+### Recruiter & Referral CRM (`contact.service.ts`)
+- **Batched Contact Directory (`listContacts`):** Filters `contacts` by `userId`, relationship, company name, or search query and fetches linked application summaries in a second batched query without N+1 queries.
+- **Cross-Tenant Link Isolation:** `linkContactToApplication`, `unlinkContactFromApplication`, and `createAndLinkContact` verify `userId` ownership of both `job_applications` and `contacts` inside `db.transaction(...)` before mutating `application_contacts`.
+- **Atomic Outreach Logging (`markContactReachedOut`):** Updates `contacts.lastContactedAt = now()` and, when `applicationId` is provided, verifies application ownership, inserts a `FOLLOW_UP` event into `application_events`, and refreshes `job_applications.updated_at` in one transaction.

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Trash2 } from "lucide-react";
+import { Loader2, Trash2, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import {
   deleteApplicationAction,
@@ -26,7 +26,12 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { ApplicationStatus, JobApplication } from "@/db/schema";
+import type {
+  ApplicationStatus,
+  JobApplication,
+  OutreachTemplateRecord,
+} from "@/db/schema";
+import type { OutreachVariables } from "@/lib/templates/render-outreach";
 import {
   ALL_PIPELINE_STATUSES,
   STATUS_META,
@@ -37,8 +42,10 @@ import type {
   ApplicationDetail,
   JobApplicationListItem,
 } from "@/server/services/application.service";
+import type { ContactWithApplications } from "@/server/services/contact.service";
 import type { DocumentWithUsage } from "@/server/services/document.service";
 import type { ApplicationTailoringState } from "@/server/services/matching.service";
+import { ContactsTab } from "./drawer/contacts-tab";
 import { DocumentsTab } from "./drawer/documents-tab";
 import { NotesTab } from "./drawer/notes-tab";
 import { OverviewTab } from "./drawer/overview-tab";
@@ -48,6 +55,7 @@ import { TimelineTab } from "./drawer/timeline-tab";
 export type DrawerTabKey =
   | "overview"
   | "tailoring"
+  | "contacts"
   | "timeline"
   | "documents"
   | "notes";
@@ -59,10 +67,21 @@ interface ApplicationDrawerProps {
   applicationFit: ApplicationTailoringState | null;
   fallbackApplication: JobApplicationListItem | null;
   allDocuments: DocumentWithUsage[];
+  allContacts: ContactWithApplications[];
+  outreachTemplates: OutreachTemplateRecord[];
+  outreachUserContext: Pick<
+    OutreachVariables,
+    "myName" | "myHeadline" | "linkedinUrl"
+  >;
   todayIso: string;
   onClose: () => void;
   onApplicationUpdated: (updated: JobApplication) => void;
   onMatchScoreUpdated: (applicationId: string, matchScore: number) => void;
+  onContactsUpdated: (
+    applicationId: string,
+    hasReferral: boolean,
+    contactCount: number,
+  ) => void;
   onApplicationDeleted: (applicationId: string) => void;
 }
 
@@ -73,11 +92,22 @@ interface ApplicationDrawerBodyProps {
   applicationFit: ApplicationTailoringState | null;
   fallbackApplication: JobApplicationListItem | null;
   allDocuments: DocumentWithUsage[];
+  allContacts: ContactWithApplications[];
+  outreachTemplates: OutreachTemplateRecord[];
+  outreachUserContext: Pick<
+    OutreachVariables,
+    "myName" | "myHeadline" | "linkedinUrl"
+  >;
   todayIso: string;
   onClose: () => void;
   onRequestDelete: (target: JobApplication) => void;
   onApplicationUpdated: (updated: JobApplication) => void;
   onMatchScoreUpdated: (applicationId: string, matchScore: number) => void;
+  onContactsUpdated: (
+    applicationId: string,
+    hasReferral: boolean,
+    contactCount: number,
+  ) => void;
 }
 
 function ApplicationDrawerBody({
@@ -87,11 +117,15 @@ function ApplicationDrawerBody({
   applicationFit,
   fallbackApplication,
   allDocuments,
+  allContacts,
+  outreachTemplates,
+  outreachUserContext,
   todayIso,
   onClose,
   onRequestDelete,
   onApplicationUpdated,
   onMatchScoreUpdated,
+  onContactsUpdated,
 }: ApplicationDrawerBodyProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<DrawerTabKey>("overview");
@@ -173,6 +207,16 @@ function ApplicationDrawerBody({
                     {headerScoreMeta.label}
                   </Badge>
                 ) : null}
+                {headerSummary.hasReferral ? (
+                  <Badge
+                    variant="outline"
+                    data-testid="drawer-referral-badge"
+                    className="border-purple-200 bg-purple-50 text-purple-700 dark:border-purple-900 dark:bg-purple-950/50 dark:text-purple-300"
+                  >
+                    <UserCheck className="size-3" />
+                    Referral
+                  </Badge>
+                ) : null}
               </div>
               <SheetDescription className="truncate">
                 {headerSummary.roleTitle}
@@ -231,6 +275,9 @@ function ApplicationDrawerBody({
                   Fit &amp; Tailoring
                   {displayMatchScore !== null ? ` (${displayMatchScore}%)` : ""}
                 </TabsTrigger>
+                <TabsTrigger value="contacts">
+                  Contacts ({applicationDetail.contacts.length})
+                </TabsTrigger>
                 <TabsTrigger value="timeline">
                   Timeline ({applicationDetail.events.length})
                 </TabsTrigger>
@@ -269,6 +316,25 @@ function ApplicationDrawerBody({
                       nextState.fit.matchScore,
                     );
                     router.refresh();
+                  }}
+                />
+              </TabsContent>
+              <TabsContent value="contacts">
+                <ContactsTab
+                  key={applicationDetail.id}
+                  applicationId={applicationDetail.id}
+                  companyName={applicationDetail.companyName}
+                  roleTitle={applicationDetail.roleTitle}
+                  linkedContacts={applicationDetail.contacts}
+                  allContacts={allContacts}
+                  templates={outreachTemplates}
+                  userContext={outreachUserContext}
+                  onContactsSummaryChange={(hasReferral, contactCount) => {
+                    onContactsUpdated(
+                      applicationDetail.id,
+                      hasReferral,
+                      contactCount,
+                    );
                   }}
                 />
               </TabsContent>
@@ -349,10 +415,14 @@ export function ApplicationDrawer({
   applicationFit,
   fallbackApplication,
   allDocuments,
+  allContacts,
+  outreachTemplates,
+  outreachUserContext,
   todayIso,
   onClose,
   onApplicationUpdated,
   onMatchScoreUpdated,
+  onContactsUpdated,
   onApplicationDeleted,
 }: ApplicationDrawerProps) {
   const router = useRouter();
@@ -401,11 +471,15 @@ export function ApplicationDrawer({
               applicationFit={applicationFit}
               fallbackApplication={fallbackApplication}
               allDocuments={allDocuments}
+              allContacts={allContacts}
+              outreachTemplates={outreachTemplates}
+              outreachUserContext={outreachUserContext}
               todayIso={todayIso}
               onClose={onClose}
               onRequestDelete={setDeleteTarget}
               onApplicationUpdated={onApplicationUpdated}
               onMatchScoreUpdated={onMatchScoreUpdated}
+              onContactsUpdated={onContactsUpdated}
             />
           ) : (
             <SheetHeader className="sr-only">

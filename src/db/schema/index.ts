@@ -13,12 +13,18 @@ import {
 } from "./profile";
 import { apiKeys } from "./api-keys";
 import { applicationTailoring } from "./tailoring";
+import {
+  applicationContacts,
+  contacts,
+  outreachTemplates,
+} from "./contacts";
 
 export * from "./auth";
 export * from "./applications";
 export * from "./profile";
 export * from "./api-keys";
 export * from "./tailoring";
+export * from "./contacts";
 
 export const userRelations = relations(user, ({ one, many }) => ({
   sessions: many(session),
@@ -27,6 +33,8 @@ export const userRelations = relations(user, ({ one, many }) => ({
   documents: many(documents),
   apiKeys: many(apiKeys),
   applicationTailorings: many(applicationTailoring),
+  contacts: many(contacts),
+  outreachTemplates: many(outreachTemplates),
   careerProfile: one(careerProfiles, {
     fields: [user.id],
     references: [careerProfiles.userId],
@@ -56,6 +64,7 @@ export const jobApplicationsRelations = relations(jobApplications, ({ one, many 
   }),
   events: many(applicationEvents),
   applicationDocuments: many(applicationDocuments),
+  applicationContacts: many(applicationContacts),
   tailoring: one(applicationTailoring, {
     fields: [jobApplications.id],
     references: [applicationTailoring.applicationId],
@@ -125,6 +134,38 @@ export const applicationTailoringRelations = relations(
     }),
     user: one(user, {
       fields: [applicationTailoring.userId],
+      references: [user.id],
+    }),
+  }),
+);
+
+export const contactsRelations = relations(contacts, ({ one, many }) => ({
+  user: one(user, {
+    fields: [contacts.userId],
+    references: [user.id],
+  }),
+  applicationContacts: many(applicationContacts),
+}));
+
+export const applicationContactsRelations = relations(
+  applicationContacts,
+  ({ one }) => ({
+    application: one(jobApplications, {
+      fields: [applicationContacts.applicationId],
+      references: [jobApplications.id],
+    }),
+    contact: one(contacts, {
+      fields: [applicationContacts.contactId],
+      references: [contacts.id],
+    }),
+  }),
+);
+
+export const outreachTemplatesRelations = relations(
+  outreachTemplates,
+  ({ one }) => ({
+    user: one(user, {
+      fields: [outreachTemplates.userId],
       references: [user.id],
     }),
   }),

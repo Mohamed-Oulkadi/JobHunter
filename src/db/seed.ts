@@ -2,14 +2,19 @@ import "dotenv/config";
 import { eq } from "drizzle-orm";
 import { db, pool } from "./index";
 import {
+  applicationContacts,
   applicationEvents,
   careerProfiles,
+  contacts,
   jobApplications,
+  outreachTemplates,
   profileExperiences,
   profileSkills,
   user,
   type ApplicationEventType,
   type ApplicationStatus,
+  type ContactRelationship,
+  type OutreachTemplateCategory,
   type ProfileEntryType,
   type SkillCategory,
   type SkillProficiency,
@@ -62,6 +67,26 @@ interface SeedSkillSpec {
   name: string;
   category: SkillCategory;
   proficiency: SkillProficiency;
+}
+
+interface SeedContactSpec {
+  fullName: string;
+  companyName: string;
+  jobTitle: string;
+  relationship: ContactRelationship;
+  email: string;
+  linkedinUrl: string;
+  lastContactedDaysAgo: number | null;
+  notes: string;
+  linkedAppCompany?: string;
+  roleInProcess?: string;
+}
+
+interface SeedTemplateSpec {
+  name: string;
+  category: OutreachTemplateCategory;
+  subjectTemplate: string;
+  bodyTemplate: string;
 }
 
 function isoDateDaysFromToday(offsetDays: number): string {
@@ -626,6 +651,177 @@ async function seedCareerProfileData(demoUserId: string): Promise<void> {
   }
 }
 
+function buildSeedContacts(): SeedContactSpec[] {
+  return [
+    {
+      fullName: "Maya Lin",
+      companyName: "Stripe",
+      jobTitle: "Senior Technical Recruiter",
+      relationship: "RECRUITER",
+      email: "maya.lin@stripe.com",
+      linkedinUrl: "https://linkedin.com/in/maya-lin-recruiting",
+      lastContactedDaysAgo: 3,
+      notes: "Connected after Stripe Infrastructure meetup; covers Billing Core engineering.",
+      linkedAppCompany: "Stripe",
+      roleInProcess: "Primary technical recruiter",
+    },
+    {
+      fullName: "Marcus Vance",
+      companyName: "Datadog",
+      jobTitle: "Staff Distributed Systems Engineer",
+      relationship: "REFERRAL",
+      email: "marcus.vance@datadoghq.com",
+      linkedinUrl: "https://linkedin.com/in/marcus-vance-eng",
+      lastContactedDaysAgo: 14,
+      notes: "Former teammate at Harbor Payments — submitted employee referral for Distributed Query Engine.",
+      linkedAppCompany: "Datadog",
+      roleInProcess: "Employee referral sponsor",
+    },
+    {
+      fullName: "Elena Rostova",
+      companyName: "Vercel",
+      jobTitle: "Engineering Manager, Developer Experience",
+      relationship: "HIRING_MANAGER",
+      email: "elena@vercel.com",
+      linkedinUrl: "https://linkedin.com/in/elena-rostova",
+      lastContactedDaysAgo: null,
+      notes: "Hiring manager for Developer Dashboard team; shared Next.js telemetry post.",
+    },
+    {
+      fullName: "Devon Brooks",
+      companyName: "Figma",
+      jobTitle: "Staff Infrastructure Engineer",
+      relationship: "PEER",
+      email: "devon.brooks@figma.com",
+      linkedinUrl: "https://linkedin.com/in/devon-brooks",
+      lastContactedDaysAgo: 7,
+      notes: "Discussed multi-region PostgreSQL failover architecture at local meetup.",
+    },
+  ];
+}
+
+function buildSeedTemplates(): SeedTemplateSpec[] {
+  return [
+    {
+      name: "Cold Recruiter Outreach",
+      category: "RECRUITER_OUTREACH",
+      subjectTemplate: "{{roleTitle}} at {{companyName}} — {{myHeadline}}",
+      bodyTemplate:
+        "Hi {{contactFirstName}},\n\nI recently applied for the {{roleTitle}} role at {{companyName}} and noticed you recruit for the engineering team. As a {{myHeadline}}, I've built high-throughput backend systems and developer platforms closely aligned with your team's scope.\n\nI'd love to connect briefly or share anything helpful for your review—here is my LinkedIn profile: {{linkedinUrl}}\n\nBest,\n{{myName}}",
+    },
+    {
+      name: "Employee Referral Request",
+      category: "REFERRAL_REQUEST",
+      subjectTemplate: "Quick question about {{roleTitle}} at {{companyName}}",
+      bodyTemplate:
+        "Hi {{contactFirstName}},\n\nHope you're doing well! I saw the {{roleTitle}} opening at {{companyName}} and thought it looked like a strong fit for my background as a {{myHeadline}}.\n\nIf you're open to it, would you feel comfortable sharing your perspective on the team or submitting a referral? Happy to send over a tailored resume and my LinkedIn ({{linkedinUrl}}) to make it easy.\n\nThanks so much,\n{{myName}}",
+    },
+    {
+      name: "Post-Interview Thank You",
+      category: "THANK_YOU",
+      subjectTemplate: "Thank you — {{roleTitle}} conversation at {{companyName}}",
+      bodyTemplate:
+        "Hi {{contactFirstName}},\n\nThank you for taking the time to speak with me about the {{roleTitle}} role at {{companyName}}. I really enjoyed learning more about the engineering challenges your team is tackling.\n\nOur conversation reinforced how excited I am to bring my experience as a {{myHeadline}} to {{companyName}}. Please let me know if there is any additional context I can share as next steps move forward.\n\nBest regards,\n{{myName}}",
+    },
+  ];
+}
+
+async function seedContactsAndTemplates(demoUserId: string): Promise<void> {
+  const [existingContacts, userApps, existingTemplates] = await Promise.all([
+    db
+      .select({
+        id: contacts.id,
+        fullName: contacts.fullName,
+        companyName: contacts.companyName,
+      })
+      .from(contacts)
+      .where(eq(contacts.userId, demoUserId)),
+    db
+      .select({
+        id: jobApplications.id,
+        companyName: jobApplications.companyName,
+      })
+      .from(jobApplications)
+      .where(eq(jobApplications.userId, demoUserId)),
+    db
+      .select({ name: outreachTemplates.name })
+      .from(outreachTemplates)
+      .where(eq(outreachTemplates.userId, demoUserId)),
+  ]);
+
+  const contactByKey = new Map<string, string>(
+    existingContacts.map((c) => [
+      `${c.fullName.toLowerCase()}::${c.companyName.toLowerCase()}`,
+      c.id,
+    ]),
+  );
+  const appIdByCompany = new Map<string, string>(
+    userApps.map((app) => [app.companyName.toLowerCase(), app.id]),
+  );
+
+  for (const spec of buildSeedContacts()) {
+    const key = `${spec.fullName.toLowerCase()}::${spec.companyName.toLowerCase()}`;
+    let contactId = contactByKey.get(key);
+
+    if (!contactId) {
+      const [inserted] = await db
+        .insert(contacts)
+        .values({
+          userId: demoUserId,
+          fullName: spec.fullName,
+          companyName: spec.companyName,
+          jobTitle: spec.jobTitle,
+          relationship: spec.relationship,
+          email: spec.email,
+          linkedinUrl: spec.linkedinUrl,
+          lastContactedAt:
+            spec.lastContactedDaysAgo !== null
+              ? dateDaysAgo(spec.lastContactedDaysAgo)
+              : null,
+          notes: spec.notes,
+        })
+        .returning({ id: contacts.id });
+      contactId = inserted.id;
+      contactByKey.set(key, contactId);
+    }
+
+    if (spec.linkedAppCompany) {
+      const applicationId = appIdByCompany.get(
+        spec.linkedAppCompany.toLowerCase(),
+      );
+      if (applicationId) {
+        await db
+          .insert(applicationContacts)
+          .values({
+            applicationId,
+            contactId,
+            roleInProcess: spec.roleInProcess ?? null,
+          })
+          .onConflictDoNothing();
+      }
+    }
+  }
+
+  const existingTemplateNames = new Set(
+    existingTemplates.map((t) => t.name.toLowerCase()),
+  );
+  const templatesToInsert = buildSeedTemplates().filter(
+    (t) => !existingTemplateNames.has(t.name.toLowerCase()),
+  );
+
+  if (templatesToInsert.length > 0) {
+    await db.insert(outreachTemplates).values(
+      templatesToInsert.map((tpl) => ({
+        userId: demoUserId,
+        name: tpl.name,
+        category: tpl.category,
+        subjectTemplate: tpl.subjectTemplate,
+        bodyTemplate: tpl.bodyTemplate,
+      })),
+    );
+  }
+}
+
 async function seed(): Promise<void> {
   const demoUserId = await ensureDemoUser();
 
@@ -693,6 +889,7 @@ async function seed(): Promise<void> {
   }
 
   await seedCareerProfileData(demoUserId);
+  await seedContactsAndTemplates(demoUserId);
 
   const [stripeApp] = await db
     .select({ id: jobApplications.id, jobDescriptionSnapshot: jobApplications.jobDescriptionSnapshot })

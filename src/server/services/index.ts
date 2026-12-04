@@ -7,3 +7,4 @@ export * from "./api-key.service";
 export * from "./job-parser.service";
 export * from "./matching.service";
 export * from "./tailoring.service";
+export * from "./contact.service";
