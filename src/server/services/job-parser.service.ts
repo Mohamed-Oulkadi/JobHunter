@@ -521,7 +521,7 @@ function collectJobPostingNodes(
   }
 }
 
-function inferWorkModeFromText(...parts: Array<string | null | undefined>): WorkMode | null {
+export function inferWorkModeFromText(...parts: Array<string | null | undefined>): WorkMode | null {
   const combined = parts.filter(Boolean).join(" ").toLowerCase();
   if (!combined) {
     return null;
@@ -675,6 +675,45 @@ function parsePostingNode(
     description,
     extractionSource: "json-ld",
   };
+}
+
+/**
+ * Extracts all structured JobPosting records embedded in JSON-LD script tags within HTML.
+ */
+export function extractAllJobPostingsFromHtml(
+  html: string,
+  sourceUrl: string,
+): ExtractedJobData[] {
+  const jsonLdRegex =
+    /<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  const results: ExtractedJobData[] = [];
+  let scriptMatch: RegExpExecArray | null;
+
+  while ((scriptMatch = jsonLdRegex.exec(html)) !== null) {
+    const block = scriptMatch[1]?.trim();
+    if (!block) continue;
+    try {
+      const parsed = JSON.parse(block);
+      const nodes: Record<string, unknown>[] = [];
+      collectJobPostingNodes(parsed, nodes);
+      for (const node of nodes) {
+        const nodeUrl =
+          typeof node.url === "string" && node.url.trim()
+            ? node.url.trim()
+            : typeof node.sameAs === "string" && node.sameAs.trim()
+              ? node.sameAs.trim()
+              : sourceUrl;
+        const item = parsePostingNode(node, nodeUrl);
+        if (item.roleTitle || item.description) {
+          results.push(item);
+        }
+      }
+    } catch {
+      // Ignore malformed JSON-LD blocks cleanly.
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -930,7 +969,7 @@ export async function findDuplicateByUrl(
   return null;
 }
 
-async function readResponseTextWithLimit(
+export async function readResponseTextWithLimit(
   response: Response,
   maxBytes: number,
 ): Promise<string> {

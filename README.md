@@ -6,6 +6,7 @@ A full-stack job search & application tracking workspace built with Next.js 16, 
 - **Top KPI Summary Bar:** Active applications, interviews in progress, overdue/today follow-ups, and response rate.
 - **Kanban Board & Sortable Table Views:** Drag-and-drop pipeline stages (`@dnd-kit`) with optimistic updates, automatic `SAVED -> APPLIED` date + timeline logging, and URL-synced search/filters (`?q=`, `?status=`, `?workMode=`, `?minPriority=`, `?showClosed=`, `?view=`, `?appId=`).
 - **Application Detail Slide-Over Drawer:** Edit metadata and archived job descriptions (View/Edit snapshot toggle), log/edit/delete timeline events, attach or upload PDFs, and take interview prep notes (`Ctrl/Cmd+S`).
+- **Automated Feed Watchers (`/watchers`):** Monitor RSS/Atom feeds, Greenhouse/Lever JSON feeds, and HTML career pages with include/exclude keyword filters, Master Profile Match % scoring, and one-click promotion into `SAVED`.
 - **Document Library (`/documents`):** Manage reusable PDF resumes and cover letters with `%PDF-` magic-byte & 5MB server-side validation, inline preview, download, rename, usage tracking, and cascade-safe deletion.
 - **RFC 4180 CSV Export:** Filter-aware export (`GET /api/applications/export`) including linked document labels and formula-injection neutralization.
 
@@ -56,6 +57,19 @@ docker compose up -d --build
 ```
 
 The container automatically runs `node scripts/migrate.mjs` on startup before booting `server.js` on port `3000`.
+
+### Scheduled Watcher Polling (`POST /api/cron/poll-watchers`)
+
+Set `CRON_SECRET` (minimum 16 characters) in your environment (`env` / Coolify secrets). Without a valid `CRON_SECRET`, the endpoint fails closed with HTTP `503`.
+
+Trigger due watchers from Docker cron, GitHub Actions, or **Coolify Scheduled Tasks**:
+
+```bash
+curl -fsS -X POST https://your-domain.example/api/cron/poll-watchers \
+  -H "Authorization: Bearer ${CRON_SECRET}"
+```
+
+Recommended cadence: every 30 minutes (`*/30 * * * *`). Each watcher honors its configured `poll_interval_minutes` before hitting external feeds.
 
 ## Verification Commands
 

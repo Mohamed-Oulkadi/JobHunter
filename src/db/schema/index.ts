@@ -18,6 +18,7 @@ import {
   contacts,
   outreachTemplates,
 } from "./contacts";
+import { discoveredJobs, jobWatchers } from "./watchers";
 
 export * from "./auth";
 export * from "./applications";
@@ -25,6 +26,7 @@ export * from "./profile";
 export * from "./api-keys";
 export * from "./tailoring";
 export * from "./contacts";
+export * from "./watchers";
 
 export const userRelations = relations(user, ({ one, many }) => ({
   sessions: many(session),
@@ -35,6 +37,8 @@ export const userRelations = relations(user, ({ one, many }) => ({
   applicationTailorings: many(applicationTailoring),
   contacts: many(contacts),
   outreachTemplates: many(outreachTemplates),
+  jobWatchers: many(jobWatchers),
+  discoveredJobs: many(discoveredJobs),
   careerProfile: one(careerProfiles, {
     fields: [user.id],
     references: [careerProfiles.userId],
@@ -65,6 +69,7 @@ export const jobApplicationsRelations = relations(jobApplications, ({ one, many 
   events: many(applicationEvents),
   applicationDocuments: many(applicationDocuments),
   applicationContacts: many(applicationContacts),
+  discoveredJobs: many(discoveredJobs),
   tailoring: one(applicationTailoring, {
     fields: [jobApplications.id],
     references: [applicationTailoring.applicationId],
@@ -167,6 +172,35 @@ export const outreachTemplatesRelations = relations(
     user: one(user, {
       fields: [outreachTemplates.userId],
       references: [user.id],
+    }),
+  }),
+);
+
+export const jobWatchersRelations = relations(
+  jobWatchers,
+  ({ one, many }) => ({
+    user: one(user, {
+      fields: [jobWatchers.userId],
+      references: [user.id],
+    }),
+    discoveredJobs: many(discoveredJobs),
+  }),
+);
+
+export const discoveredJobsRelations = relations(
+  discoveredJobs,
+  ({ one }) => ({
+    user: one(user, {
+      fields: [discoveredJobs.userId],
+      references: [user.id],
+    }),
+    watcher: one(jobWatchers, {
+      fields: [discoveredJobs.watcherId],
+      references: [jobWatchers.id],
+    }),
+    promotedApplication: one(jobApplications, {
+      fields: [discoveredJobs.promotedApplicationId],
+      references: [jobApplications.id],
     }),
   }),
 );

@@ -3,6 +3,7 @@ import { Briefcase } from "lucide-react";
 import { requireSession } from "@/lib/session";
 import { SignOutButton } from "@/components/auth/sign-out-button";
 import { WorkspaceNav } from "@/components/workspace/workspace-nav";
+import { countNewDiscoveredJobs } from "@/server/services/watcher.service";
 
 export default async function WorkspaceLayout({
   children,
@@ -10,6 +11,7 @@ export default async function WorkspaceLayout({
   children: React.ReactNode;
 }>) {
   const session = await requireSession();
+  const newDiscoveredJobsCount = await countNewDiscoveredJobs(session.user.id);
 
   return (
     <div className="min-h-screen bg-muted/20">
@@ -25,7 +27,7 @@ export default async function WorkspaceLayout({
               </span>
               <span>JobHunter</span>
             </Link>
-            <WorkspaceNav />
+            <WorkspaceNav newDiscoveredJobsCount={newDiscoveredJobsCount} />
           </div>
 
           <div className="flex items-center gap-3">

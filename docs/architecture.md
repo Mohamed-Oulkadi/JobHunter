@@ -18,11 +18,13 @@ scripts/
 └── migrate.mjs                   # Container-safe Drizzle SQL migration runner
 
 src/
-├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /contacts, /documents, /profile, /settings
+├── proxy.ts                      # Next.js 16 optimistic session cookie gate for /, /analytics, /contacts, /documents, /profile, /settings, /watchers
 ├── app/                          # Route handlers, layouts, pages, Server Actions
 │   ├── api/
 │   │   ├── auth/[...all]/        # Better Auth HTTP handler
 │   │   ├── applications/export/  # GET authenticated RFC 4180 CSV export
+│   │   ├── cron/
+│   │   │   └── poll-watchers/    # POST fail-closed CRON_SECRET timingSafeEqual scheduled poller
 │   │   ├── documents/
 │   │   │   ├── upload/           # POST multipart PDF upload (max 5MB, %PDF-)
 │   │   │   └── [id]/             # GET authenticated PDF streaming (?download=1 optional)
@@ -33,6 +35,8 @@ src/
 │   └── (workspace)/              # Authenticated routes & Server Actions
 │       ├── actions.ts            # Application, timeline event, follow-up/ghosted, fit analysis, and tailoring draft Server Actions
 │       ├── page.tsx              # Pipeline dashboard (KPI bar, Needs Attention queue, Kanban/Table, Drawer)
+│       ├── analytics/
+│       │   └── page.tsx          # Search Analytics & Conversion Funnel dashboard (/analytics?range=30d|90d|365d|all)
 │       ├── contacts/
 │       │   ├── actions.ts        # Contact CRUD, template CRUD, application linking, and outreach logging Server Actions
 │       │   └── page.tsx          # Recruiter & Referral CRM Directory + Outreach Templates (/contacts)
@@ -42,21 +46,26 @@ src/
 │       ├── profile/
 │       │   ├── actions.ts        # Master career profile, experience, and skills Server Actions
 │       │   └── page.tsx          # Master Career Profile workspace (/profile)
-│       └── settings/
-│           ├── actions.ts        # Personal API Key creation and revocation actions
-│           └── page.tsx          # Integrations & One-Click Browser Bookmarklet (/settings)
+│       ├── settings/
+│       │   ├── actions.ts        # Personal API Key creation and revocation actions
+│       │   └── page.tsx          # Integrations & One-Click Browser Bookmarklet (/settings)
+│       └── watchers/
+│           ├── actions.ts        # Watcher CRUD, manual poll, promote-to-pipeline, and dismiss Server Actions
+│           └── page.tsx          # Automated Feed Watchers & Discovery Inbox (/watchers)
 ├── components/
-│   ├── ui/                       # Presentational Radix + Tailwind primitives (Sheet, Dialog, Tabs, etc.)
+│   ├── ui/                       # Presentational Radix + Tailwind primitives (Sheet, Dialog, Tabs, Switch, etc.)
+│   ├── analytics/                # Analytics KPI strip, cumulative funnel, 12-week SVG velocity chart, attribution & bottleneck cards
 │   ├── contacts/                 # Contacts Directory, Contact form dialog, and Outreach Templates editor with variable chips
 │   ├── documents/                # Shared PDF upload form, PDF preview modal, Document Library client
 │   ├── matching/                 # XSS-safe <HighlightedText /> renderer (zero dangerouslySetInnerHTML)
 │   ├── profile/                  # Master Career Profile header, Skills Matrix, Experience & Projects timeline
 │   ├── settings/                 # Personal API Key management & Bookmarklet configurator
+│   ├── watchers/                 # Discovery Inbox cards, Watchers Panel, and Add/Edit Watcher modal
 │   └── workspace/                # KPI bar, Needs Attention queue, toolbar, Kanban board (with Referral badge), table, Quick-Create modal, Detail Drawer (Fit & Tailoring, Contacts & Outreach Generator)
 ├── db/
 │   ├── index.ts                  # Singleton pg.Pool + Drizzle instance
 │   ├── seed.ts                   # Idempotent development seed script
-│   └── schema/                   # Better Auth & domain Drizzle table definitions (`applications`, `profile`, `api-keys`, `tailoring`, `contacts`)
+│   └── schema/                   # Better Auth & domain Drizzle table definitions (`applications`, `profile`, `api-keys`, `tailoring`, `contacts`, `watchers`)
 ├── lib/
 │   ├── action-result.ts          # Typed ActionResult<T>, Zod & AppError formatters
 │   ├── api-response.ts           # Route Handler JSON error mapper + Content-Disposition sanitizer
@@ -71,12 +80,12 @@ src/
 │   ├── profile/constants.ts      # Experience entry type & skill category/proficiency UI metadata
 │   ├── templates/                # Pure whitelisted `{{variable}}` outreach template renderer (`renderOutreachTemplate`)
 │   ├── workspace/constants.ts    # Status/event/doc metadata, filtering, sorting, CSV URL builders
-│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, `ingest.schema.ts`, `tailoring.schema.ts`, `contacts.schema.ts`, etc.)
+│   └── validations/              # Shared Zod input/filter validation schemas (`analytics.schema.ts`, `profile.schema.ts`, `ingest.schema.ts`, `tailoring.schema.ts`, `contacts.schema.ts`, `watchers.schema.ts`, etc.)
 └── server/
     ├── errors.ts                 # Typed domain errors (`NotFoundError`, `ValidationError`, `JobScrapeBlockedError`, `UnauthorizedError`)
     ├── storage/                  # StorageProvider interface + LocalStorageProvider
     ├── tailoring/                # Pluggable TailoringGenerator interface + offline DeterministicTailoringGenerator
-    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`, `api-key`, `job-parser`, `matching`, `tailoring`, `contact`)
+    └── services/                 # Pure server-side business logic & user-scoped DB queries (`analytics`, `application`, `event`, `document`, `metrics`, `profile`, `api-key`, `job-parser`, `feed-parser`, `watcher`, `matching`, `tailoring`, `contact`)
 ```
 
 **Call Flow Rule:**
@@ -116,19 +125,24 @@ src/
   - Indexes: `contact_id`
 - `outreach_templates` (`id: uuid PK`, `user_id -> user.id CASCADE`, `name`, `category`, `subject_template`, `body_template`, `created_at`, `updated_at`)
   - Indexes: `user_id`
+- `job_watchers` (`id: uuid PK`, `user_id -> user.id CASCADE`, `name`, `source_type`, `feed_url`, `include_keywords jsonb`, `exclude_keywords jsonb`, `is_active`, `poll_interval_minutes`, `last_polled_at`, `last_status`, `last_error`, `created_at`, `updated_at`)
+  - Indexes: `user_id`, `is_active`, composite `(is_active, last_polled_at)`
+- `discovered_jobs` (`id: uuid PK`, `user_id -> user.id CASCADE`, `watcher_id -> job_watchers.id CASCADE`, `external_guid`, `title`, `company_name`, `location`, `work_mode`, `job_url`, `raw_snippet`, `match_score`, `matched_skills jsonb`, `status`, `promoted_application_id -> job_applications.id SET NULL`, `discovered_at`)
+  - Indexes: `user_id`, `watcher_id`, `status`, composite `(user_id, status, match_score, discovered_at)`, unique `(user_id, external_guid)`
 
 ---
 
 ## 4. Security, Streaming & Export Boundaries
 
 1. **Tenant Isolation:** Every service function takes `userId: string` sourced exclusively from `requireSession()` (Pages/Server Actions), `requireAuthUser()` (Session Route Handlers returning HTTP `401` JSON), or `verifyApiKey()` (Bearer token on `/api/ingest/clip`). Queries and mutations filter by `userId` in SQL `WHERE` clauses. Cross-tenant IDs return `null` on reads or throw `NotFoundError` (`404`) on mutations to avoid leaking resource existence. Cross-entity joins (`application_documents`, `application_contacts`) verify `userId` ownership of both entities inside a transaction before linking or unlinking.
-2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/`, `/contacts`, `/documents`, `/profile`, and `/settings` to `/login`. All protected Server Components, Server Actions, and session Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`. `/api/ingest/clip` is intentionally excluded from `proxy.ts` because it authenticates exclusively via Bearer Personal API Key headers.
+2. **Proxy + Server Session Verification:** `src/proxy.ts` performs an optimistic `getSessionCookie(request)` check to redirect unauthenticated requests on `/`, `/analytics`, `/contacts`, `/documents`, `/profile`, `/settings`, and `/watchers` to `/login`. All protected Server Components, Server Actions, and session Route Handlers perform full PostgreSQL-backed validation via `auth.api.getSession()`. `/api/ingest/clip` (Bearer Personal API Key) and `/api/cron/poll-watchers` (Bearer `CRON_SECRET`) are excluded from proxy session-cookie redirects.
 3. **File Upload & Streaming Security:** `document.service.ts` enforces `application/pdf` MIME type, exact `%PDF-` magic bytes at offset 0, and a strict `5 * 1024 * 1024` byte (5 MB) limit prior to writing to disk. `LocalStorageProvider` generates UUID storage keys under `STORAGE_LOCAL_DIR` (`./uploads` or `/app/uploads`, never inside `public/`) and rejects path traversal. `GET /api/documents/[id]` verifies ownership and streams with `Content-Type: application/pdf`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and sanitized `Content-Disposition` (`inline` or `attachment` when `?download=1`).
 4. **CSV Export Safety:** `GET /api/applications/export` honors active pipeline filters (`q`, `status`, `workMode`, `minPriority`, `showClosed`) and linked document labels, escaping cells per RFC 4180 and prefixing string values starting with `=`, `+`, `-`, `@`, tab, or CR with `'` (`src/lib/csv.ts`) to prevent spreadsheet formula injection.
 5. **SSRF-Safe Job URL Parsing (`job-parser.service.ts`):** `POST /api/ingest/parse-url` validates URLs with `assertSafePublicUrl()` prior to every network request and redirect hop (`redirect: "manual"`, max 3 hops): only `http:`/`https:` schemes without embedded credentials are permitted, internal hostnames (`localhost`, `*.local`, `*.internal`) are rejected, and all `dns.lookup(..., { all: true })` IPv4/IPv6 results are verified against loopback, RFC 1918, CGNAT, link-local / cloud metadata (`169.254.169.254`), ULA, multicast, and IPv4-mapped IPv6 ranges. Fetches enforce an 8-second timeout and 2 MB body cap.
 6. **Personal API Keys & Scoped CORS Ingestion (`api-key.service.ts`):** Raw tokens (`jtc_live_<64 hex>`) are displayed once upon creation and persisted exclusively as SHA-256 hex digests (`api_keys.key_hash`). Scoped CORS (`Access-Control-Allow-Origin: *`, `POST, OPTIONS`) is restricted solely to `/api/ingest/clip`, which authenticates Bearer tokens via `verifyApiKey()`, normalizes URLs to prevent duplicates (`findDuplicateByUrl`), and creates new roles in `SAVED`.
 7. **XSS-Safe Job Snapshot & Bullet Highlighting (`src/lib/matching/highlight.ts` + `<HighlightedText />`):** Untrusted scraped `job_description_snapshot` text and experience bullets are tokenized into pure text segments and rendered strictly through React text nodes and `<mark>` elements; `dangerouslySetInnerHTML` and raw HTML string assembly are prohibited.
 8. **Safe Outreach Template Substitution (`src/lib/templates/render-outreach.ts`):** `renderOutreachTemplate()` performs whitelisted `{{variableName}}` placeholder substitution using an explicit `Map` lookup (never `eval`, dynamic code execution, or plain-object prototype indexing). Unknown or prototype-like tokens such as `{{constructor}}` are left untouched as inert text, and missing optional fields apply deterministic fallbacks (`contactFirstName` -> `"there"`, `myHeadline` -> `"Software Engineer"`).
+9. **SSRF/XXE-Safe Feed Watching & Fail-Closed Cron Worker (`feed-parser.service.ts`, `/api/cron/poll-watchers`):** Every watcher create/update and network poll validates URLs through `assertSafePublicUrl()` and fetches with `redirect: "error"`, 8s timeout, and 2 MB byte limit. `RSS_ATOM` strips `<!DOCTYPE>`/`<!ENTITY>` declarations without external entity expansion, and `POST /api/cron/poll-watchers` fails closed with HTTP `503` unless `CRON_SECRET` is configured (`>= 16` chars), authenticating requests via SHA-256 + `crypto.timingSafeEqual`.
 
 ---
 
@@ -172,3 +186,14 @@ src/
 - **Batched Contact Directory (`listContacts`):** Filters `contacts` by `userId`, relationship, company name, or search query and fetches linked application summaries in a second batched query without N+1 queries.
 - **Cross-Tenant Link Isolation:** `linkContactToApplication`, `unlinkContactFromApplication`, and `createAndLinkContact` verify `userId` ownership of both `job_applications` and `contacts` inside `db.transaction(...)` before mutating `application_contacts`.
 - **Atomic Outreach Logging (`markContactReachedOut`):** Updates `contacts.lastContactedAt = now()` and, when `applicationId` is provided, verifies application ownership, inserts a `FOLLOW_UP` event into `application_events`, and refreshes `job_applications.updated_at` in one transaction.
+
+### Search Analytics & Conversion Funnel (`analytics.service.ts`)
+- **Time-Window Scoping (`getSearchAnalytics(userId, { range, now })`):** Supports `"30d"`, `"90d"` (default), `"365d"`, and `"all"` anchored to an injectable UTC `now` clock (`appliedDate`, falling back to `createdAt` when `appliedDate` is null).
+- **Cumulative Funnel & Response Latency:** Orders milestones `Saved` -> `Applied` -> `Screening` -> `Technical Interview` -> `Final Round` -> `Offer`, taking `max(statusRank, eventRank)` across `application_events` (`RECRUITER_SCREEN`, `TECHNICAL_TEST`, `INTERVIEW`, `OFFER`) so monotonically decreasing stage counts yield `<= 100%` step conversions, alongside separate `Rejected` and `Ghosted` drop-off counts. `avgDaysToFirstResponse` averages whole UTC calendar days between `appliedDate` and the earliest `RECRUITER_SCREEN`, `TECHNICAL_TEST`, `INTERVIEW`, `OFFER`, or `REJECTION` event.
+- **12-Week Search Velocity:** Always emits 12 chronological Monday–Sunday UTC weekly buckets ending on the week containing `now`, aggregating `appliedDate` submissions and scheduled interview events (`RECRUITER_SCREEN`, `TECHNICAL_TEST`, `INTERVIEW`).
+- **Channel, Resume, Score & Bottleneck Attribution:** Computes conversion rates per `RESUME` PDF document (plus `"Unattached / No Resume"`), compares `REFERRAL`-linked applications vs. direct/cold applications (`referralLiftPoints`), groups analyzed `application_tailoring.matchScore` values into `< 50%`, `50–74%`, and `75–100%` tiers, and calculates average/max days in current active stage (`APPLIED` from `appliedDate`, later active stages from `updatedAt`).
+
+### Job Feed Watchers & Discovery Inbox (`feed-parser.service.ts`, `watcher.service.ts`)
+- **Multi-Format Ingestion & Keyword Filtering (`matchesWatcherFilters`):** Normalizes RSS 2.0/Atom XML, JSON Feed v1 / Greenhouse / Lever ATS endpoints, and HTML `JobPosting` JSON-LD / career links into candidate listings, rejecting title matches on `excludeKeywords` and requiring at least one `includeKeywords` match in title or snippet when specified.
+- **Deduplicated Match Scoring & Bounded Cron Execution:** `pollSingleWatcher(userId, watcherId, now)` scores new items once via `TailoringGenerator.analyzeFit()` against the user's `getFullProfile(userId)` and inserts into `discovered_jobs` with `ON CONFLICT (user_id, external_guid) DO NOTHING`. `pollDueWatchers(now)` filters active watchers whose `pollIntervalMinutes` has elapsed and executes up to 3 concurrently.
+- **Transactional Promotion (`promoteDiscoveredJob`):** Runs inside `db.transaction(...)` to verify ownership, reuse existing duplicates matched via `findDuplicateByUrl` or insert a `SAVED` `job_applications` card (preserving `rawSnippet` in `jobDescriptionSnapshot`), seed `application_tailoring`, and mark `discovered_jobs.status = "PROMOTED"`.
