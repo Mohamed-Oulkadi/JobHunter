@@ -9,7 +9,7 @@ import {
 } from "@/server/services/application.service";
 import { listDocuments } from "@/server/services/document.service";
 import { currentTimestampMs, todayIsoDate } from "@/server/services/helpers";
-import { analyzeApplicationFit } from "@/server/services/matching.service";
+import { getTailoringForApplication } from "@/server/services/matching.service";
 import { getDashboardMetrics } from "@/server/services/metrics.service";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 
@@ -67,7 +67,7 @@ export default async function WorkspaceHomePage({
       ? getApplicationById(session.user.id, validAppId)
       : Promise.resolve(null),
     validAppId
-      ? analyzeApplicationFit(session.user.id, validAppId).catch((error) => {
+      ? getTailoringForApplication(session.user.id, validAppId).catch((error) => {
           if (error instanceof NotFoundError) return null;
           throw error;
         })

@@ -7,6 +7,12 @@ import {
   createApplication,
   createExperience,
   generateApplicationDrafts,
+  getApplicationById,
+  getFullProfile,
+  getTailoringForApplication,
+  listApplications,
+  promoteMissingSkillToProfile,
+  saveTailoringDrafts,
   upsertProfileHeader,
 } from "@/server/services";
 import type { TailoringGenerator } from "@/server/tailoring";
@@ -140,5 +146,152 @@ describe("Matching & Tailoring Services", () => {
     expect(draftPkg.drafts.tailoredSummary).toBe(
       "Mock tailored summary for Orbit AI.",
     );
+  });
+
+  it("persists fit analysis and drafts in DB, preserves edits on re-analysis, and enforces empty-JD validation", async () => {
+    const owner = await createTestUser("tailor-persist");
+    const otherUser = await createTestUser("tailor-stranger");
+
+    await addSkills(owner, {
+      names: ["PostgreSQL"],
+      category: "DATABASE",
+      proficiency: "CORE",
+    });
+
+    const emptyJdApp = await createApplication(owner, {
+      companyName: "Blank JD Co",
+      roleTitle: "Backend Engineer",
+      status: "SAVED",
+      workMode: "REMOTE",
+      jobDescriptionSnapshot: "   ",
+    });
+
+    expect(await getTailoringForApplication(owner, emptyJdApp.id)).toBeNull();
+    await expect(analyzeApplicationFit(owner, emptyJdApp.id)).rejects.toBeInstanceOf(
+      ValidationError,
+    );
+    await expect(
+      generateApplicationDrafts(owner, emptyJdApp.id),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    const app = await createApplication(owner, {
+      companyName: "Atlas Systems",
+      roleTitle: "Platform Engineer",
+      status: "SAVED",
+      workMode: "HYBRID",
+      jobDescriptionSnapshot: "Requires PostgreSQL and Kubernetes.",
+    });
+
+    expect(await getTailoringForApplication(owner, app.id)).toBeNull();
+
+    const initialAnalysis = await analyzeApplicationFit(owner, app.id);
+    expect(initialAnalysis.fit.matchScore).toBe(50);
+    expect(initialAnalysis.analyzedAt).toBeInstanceOf(Date);
+    expect(initialAnalysis.drafts).toBeNull();
+
+    const edited = await saveTailoringDrafts(owner, {
+      applicationId: app.id,
+      tailoredSummary: "Custom hand-edited summary for Atlas Systems.",
+      coverLetterDraft: "Custom cover letter paragraph for Atlas Systems.",
+    });
+    expect(edited.drafts).toEqual({
+      tailoredSummary: "Custom hand-edited summary for Atlas Systems.",
+      coverLetterDraft: "Custom cover letter paragraph for Atlas Systems.",
+    });
+
+    // Promoting a missing skill re-computes match score while keeping custom saved drafts intact.
+    const promoted = await promoteMissingSkillToProfile(owner, {
+      applicationId: app.id,
+      skillName: "k8s",
+      category: "DEVOPS_CLOUD",
+      proficiency: "CORE",
+    });
+    expect(promoted.fit.matchScore).toBe(100);
+    expect(promoted.fit.matchedSkills).toEqual(["PostgreSQL", "Kubernetes"]);
+    expect(promoted.fit.missingSkills).toEqual([]);
+    expect(promoted.drafts).toEqual({
+      tailoredSummary: "Custom hand-edited summary for Atlas Systems.",
+      coverLetterDraft: "Custom cover letter paragraph for Atlas Systems.",
+    });
+
+    const profile = await getFullProfile(owner);
+    expect(profile.skills.map((s) => s.name)).toContain("Kubernetes");
+
+    const reloaded = await getTailoringForApplication(owner, app.id);
+    expect(reloaded?.fit.matchScore).toBe(100);
+    expect(reloaded?.drafts?.tailoredSummary).toBe(
+      "Custom hand-edited summary for Atlas Systems.",
+    );
+
+    const detail = await getApplicationById(owner, app.id);
+    expect(detail?.matchScore).toBe(100);
+
+    await expect(
+      saveTailoringDrafts(otherUser, {
+        applicationId: app.id,
+        tailoredSummary: "Tampered",
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      promoteMissingSkillToProfile(otherUser, {
+        applicationId: app.id,
+        skillName: "Docker",
+        category: "DEVOPS_CLOUD",
+      }),
+    ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it("projects matchScore via listApplications left join and sorts nulls last", async () => {
+    const userId = await createTestUser("tailor-sort");
+
+    await addSkills(userId, {
+      names: ["PostgreSQL", "React"],
+      category: "OTHER",
+      proficiency: "CORE",
+    });
+
+    const highMatch = await createApplication(userId, {
+      companyName: "High Match",
+      roleTitle: "Engineer",
+      status: "SAVED",
+      workMode: "REMOTE",
+      jobDescriptionSnapshot: "PostgreSQL and React required.",
+    });
+    const lowMatch = await createApplication(userId, {
+      companyName: "Low Match",
+      roleTitle: "Engineer",
+      status: "SAVED",
+      workMode: "REMOTE",
+      jobDescriptionSnapshot: "PostgreSQL, Python, Rust, and Terraform.",
+    });
+    const unanalyzed = await createApplication(userId, {
+      companyName: "Unanalyzed Co",
+      roleTitle: "Engineer",
+      status: "SAVED",
+      workMode: "REMOTE",
+    });
+
+    await analyzeApplicationFit(userId, highMatch.id);
+    await analyzeApplicationFit(userId, lowMatch.id);
+
+    const descRows = await listApplications(userId, {
+      sortBy: "matchScore",
+      sortOrder: "desc",
+    });
+    expect(descRows.map((r) => [r.id, r.matchScore])).toEqual([
+      [highMatch.id, 100],
+      [lowMatch.id, 25],
+      [unanalyzed.id, null],
+    ]);
+
+    const ascRows = await listApplications(userId, {
+      sortBy: "matchScore",
+      sortOrder: "asc",
+    });
+    expect(ascRows.map((r) => [r.id, r.matchScore])).toEqual([
+      [lowMatch.id, 25],
+      [highMatch.id, 100],
+      [unanalyzed.id, null],
+    ]);
   });
 });

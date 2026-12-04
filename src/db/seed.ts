@@ -16,6 +16,10 @@ import {
   type WorkMode,
 } from "./schema";
 import { auth } from "@/lib/auth";
+import {
+  analyzeApplicationFit,
+  getTailoringForApplication,
+} from "@/server/services/matching.service";
 
 interface SeedApplicationSpec {
   companyName: string;
@@ -689,6 +693,22 @@ async function seed(): Promise<void> {
   }
 
   await seedCareerProfileData(demoUserId);
+
+  const [stripeApp] = await db
+    .select({ id: jobApplications.id, jobDescriptionSnapshot: jobApplications.jobDescriptionSnapshot })
+    .from(jobApplications)
+    .where(eq(jobApplications.userId, demoUserId))
+    .limit(1);
+
+  if (stripeApp?.jobDescriptionSnapshot?.trim()) {
+    const existingTailoring = await getTailoringForApplication(
+      demoUserId,
+      stripeApp.id,
+    );
+    if (!existingTailoring) {
+      await analyzeApplicationFit(demoUserId, stripeApp.id);
+    }
+  }
 
   console.log(
     `Seed complete for ${DEMO_EMAIL} (userId=${demoUserId}): inserted ${insertedCount} new application(s), skipped ${specs.length - insertedCount} existing; synced master career profile.`,

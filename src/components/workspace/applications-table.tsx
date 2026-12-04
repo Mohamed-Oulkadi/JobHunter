@@ -7,7 +7,6 @@ import {
   ArrowUpDown,
   SearchX,
 } from "lucide-react";
-import type { JobApplication } from "@/db/schema";
 import {
   STATUS_META,
   WORK_MODE_META,
@@ -15,9 +14,11 @@ import {
   formatSalaryRange,
   formatShortTimestamp,
   getApplicationWarning,
+  getMatchScoreMeta,
   type SortDirection,
   type TableSortKey,
 } from "@/lib/workspace/constants";
+import type { JobApplicationListItem } from "@/server/services/application.service";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,7 +33,7 @@ import {
 import { PriorityStars } from "@/components/workspace/application-card";
 
 interface ApplicationsTableProps {
-  applications: JobApplication[];
+  applications: JobApplicationListItem[];
   sortBy: TableSortKey;
   sortOrder: SortDirection;
   selectedAppId: string | null;
@@ -156,6 +157,15 @@ export function ApplicationsTable({
                 onSort={onSortChange}
               />
             </TableHead>
+            <TableHead>
+              <SortableColumnHeader
+                label="Match %"
+                column="matchScore"
+                activeColumn={sortBy}
+                sortOrder={sortOrder}
+                onSort={onSortChange}
+              />
+            </TableHead>
             <TableHead>Work Mode</TableHead>
             <TableHead>Location</TableHead>
             <TableHead>Salary Range</TableHead>
@@ -209,6 +219,10 @@ export function ApplicationsTable({
             const applied = formatIsoCalendarDate(app.appliedDate);
             const nextFollowUp = formatIsoCalendarDate(app.nextFollowUpDate);
             const warning = getApplicationWarning(app, todayIso, referenceNowMs);
+            const scoreMeta =
+              app.matchScore !== null
+                ? getMatchScoreMeta(app.matchScore)
+                : null;
             const isSelected = selectedAppId === app.id;
 
             return (
@@ -236,6 +250,19 @@ export function ApplicationsTable({
                   <Badge variant="outline" className={statusMeta.badgeClass}>
                     {statusMeta.label}
                   </Badge>
+                </TableCell>
+                <TableCell className="whitespace-nowrap tabular-nums">
+                  {scoreMeta ? (
+                    <Badge
+                      variant="outline"
+                      data-testid={`table-match-score-${app.id}`}
+                      className={cn("tabular-nums", scoreMeta.badgeClass)}
+                    >
+                      {scoreMeta.compactLabel}
+                    </Badge>
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
                 </TableCell>
                 <TableCell>
                   <Badge variant="outline" className={workModeMeta.badgeClass}>

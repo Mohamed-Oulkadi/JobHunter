@@ -23,7 +23,8 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { Plus } from "lucide-react";
-import type { ApplicationStatus, JobApplication } from "@/db/schema";
+import type { ApplicationStatus } from "@/db/schema";
+import type { JobApplicationListItem } from "@/server/services/application.service";
 import { STATUS_META } from "@/lib/workspace/constants";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -54,7 +55,7 @@ const kanbanCollisionDetection: CollisionDetection = (args) => {
 
 interface KanbanColumnProps {
   status: ApplicationStatus;
-  applications: JobApplication[];
+  applications: JobApplicationListItem[];
   selectedAppId: string | null;
   todayIso: string;
   referenceNowMs: number;
@@ -163,38 +164,38 @@ export interface KanbanCommitPayload {
     status: ApplicationStatus;
     boardOrder: number;
   }>;
-  nextApplications: JobApplication[];
-  previousApplications: JobApplication[];
+  nextApplications: JobApplicationListItem[];
+  previousApplications: JobApplicationListItem[];
   movedFromSavedToApplied: boolean;
 }
 
 interface KanbanBoardProps {
-  allApplications: JobApplication[];
-  visibleApplications: JobApplication[];
+  allApplications: JobApplicationListItem[];
+  visibleApplications: JobApplicationListItem[];
   visibleStatuses: ApplicationStatus[];
   selectedAppId: string | null;
   todayIso: string;
   referenceNowMs: number;
   onSelectApplication: (applicationId: string) => void;
   onQuickAdd: (status: ApplicationStatus) => void;
-  onPreviewApplications: (nextApplications: JobApplication[]) => void;
+  onPreviewApplications: (nextApplications: JobApplicationListItem[]) => void;
   onActiveDragChange: (activeId: string | null) => void;
   onCommitDrag: (payload: KanbanCommitPayload) => void;
 }
 
 function getSortedColumnApps(
-  apps: JobApplication[],
+  apps: JobApplicationListItem[],
   status: ApplicationStatus,
-): JobApplication[] {
+): JobApplicationListItem[] {
   return apps
     .filter((app) => app.status === status)
     .sort((a, b) => a.boardOrder - b.boardOrder);
 }
 
 function resequenceStatusColumns(
-  apps: JobApplication[],
+  apps: JobApplicationListItem[],
   statusesToResequence: Set<ApplicationStatus>,
-): JobApplication[] {
+): JobApplicationListItem[] {
   const orderLookup = new Map<string, number>();
 
   for (const status of statusesToResequence) {
@@ -227,7 +228,7 @@ export function KanbanBoard({
   onCommitDrag,
 }: KanbanBoardProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
-  const dragSnapshotRef = useRef<JobApplication[] | null>(null);
+  const dragSnapshotRef = useRef<JobApplicationListItem[] | null>(null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -239,7 +240,7 @@ export function KanbanBoard({
   );
 
   const visibleByStatus = useMemo(() => {
-    const grouped = new Map<ApplicationStatus, JobApplication[]>();
+    const grouped = new Map<ApplicationStatus, JobApplicationListItem[]>();
     for (const status of visibleStatuses) {
       grouped.set(status, []);
     }
@@ -266,7 +267,7 @@ export function KanbanBoard({
   const resolveTargetFromOver = useCallback(
     (
       overId: string,
-      currentApps: JobApplication[],
+      currentApps: JobApplicationListItem[],
     ): { status: ApplicationStatus; overCardId: string | null } | null => {
       const colStatus = parseColumnDroppableId(overId);
       if (colStatus) {
@@ -327,7 +328,7 @@ export function KanbanBoard({
         }
       }
 
-      const movedApp: JobApplication = {
+      const movedApp: JobApplicationListItem = {
         ...draggedApp,
         status: targetStatus,
       };

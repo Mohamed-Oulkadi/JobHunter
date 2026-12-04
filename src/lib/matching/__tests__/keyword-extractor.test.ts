@@ -21,6 +21,7 @@ describe("Canonical Keyword Extractor", () => {
     expect(normalizeSkillName("asp.net")).toBe(".NET");
     expect(normalizeSkillName("go")).toBe("Go");
     expect(normalizeSkillName("rest")).toBe("REST API");
+    expect(normalizeSkillName("scrum")).toBe("Agile");
     expect(normalizeSkillName("  SvelteKit  ")).toBe("SvelteKit");
   });
 
@@ -98,6 +99,7 @@ describe("Canonical Keyword Extractor", () => {
       ".NET",
       "Drizzle ORM",
       "Prisma",
+      "Agile",
     ]) {
       expect(TECH_DICTIONARY[required]).toBeDefined();
     }

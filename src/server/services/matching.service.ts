@@ -1,15 +1,27 @@
-import { db as defaultDb } from "@/db";
-import type { ProfileEntryType } from "@/db/schema";
+import { and, eq } from "drizzle-orm";
+import { db as defaultDb, type DbClient } from "@/db";
+import {
+  applicationTailoring,
+  type ApplicationTailoringRecord,
+  type ProfileEntryType,
+} from "@/db/schema";
+import { normalizeSkillName } from "@/lib/matching/keyword-extractor";
 import { parseWithSchema } from "@/lib/validations/common";
-import { analyzeFitSchema } from "@/lib/validations/tailoring.schema";
+import {
+  analyzeFitSchema,
+  promoteMissingSkillSchema,
+  type PromoteMissingSkillInput,
+} from "@/lib/validations/tailoring.schema";
+import { ValidationError } from "@/server/errors";
 import {
   getDefaultTailoringGenerator,
+  type DraftsResult,
   type FitAnalysisResult,
   type TailoringGenerator,
   type TailoringInput,
 } from "@/server/tailoring";
 import { assertApplicationOwned, type ServiceDeps } from "./helpers";
-import { getFullProfile } from "./profile.service";
+import { addSkills, getFullProfile } from "./profile.service";
 
 export interface MatchingServiceDeps extends ServiceDeps {
   generator?: TailoringGenerator;
@@ -35,6 +47,12 @@ export interface ApplicationFitReport {
   hasProfileContent: boolean;
   fit: FitAnalysisResult;
   recommendedBulletDetails: RecommendedBulletDetail[];
+  analyzedAt: Date | null;
+  updatedAt: Date | null;
+}
+
+export interface ApplicationTailoringState extends ApplicationFitReport {
+  drafts: DraftsResult | null;
 }
 
 export interface LoadedTailoringContext {
@@ -42,6 +60,18 @@ export interface LoadedTailoringContext {
   hasJobDescription: boolean;
   hasProfileContent: boolean;
   input: TailoringInput;
+}
+
+export function extractPersistedDrafts(
+  record: Pick<ApplicationTailoringRecord, "tailoredSummary" | "coverLetterDraft">,
+): DraftsResult | null {
+  if (record.tailoredSummary === null && record.coverLetterDraft === null) {
+    return null;
+  }
+  return {
+    tailoredSummary: record.tailoredSummary ?? "",
+    coverLetterDraft: record.coverLetterDraft ?? "",
+  };
 }
 
 /**
@@ -106,6 +136,10 @@ export function buildApplicationFitReport(
   context: LoadedTailoringContext,
   providerName: string,
   fit: FitAnalysisResult,
+  timestamps: { analyzedAt: Date | null; updatedAt: Date | null } = {
+    analyzedAt: null,
+    updatedAt: null,
+  },
 ): ApplicationFitReport {
   const expById = new Map(
     context.input.profile.experiences.map((exp) => [exp.id, exp]),
@@ -139,20 +173,159 @@ export function buildApplicationFitReport(
     hasProfileContent: context.hasProfileContent,
     fit,
     recommendedBulletDetails,
+    analyzedAt: timestamps.analyzedAt,
+    updatedAt: timestamps.updatedAt,
   };
 }
 
+async function upsertPersistedFit(
+  db: DbClient,
+  userId: string,
+  applicationId: string,
+  fit: FitAnalysisResult,
+  now: Date,
+): Promise<ApplicationTailoringRecord> {
+  const [saved] = await db
+    .insert(applicationTailoring)
+    .values({
+      applicationId,
+      userId,
+      matchScore: fit.matchScore,
+      extractedKeywords: fit.extractedKeywords,
+      matchedSkills: fit.matchedSkills,
+      missingSkills: fit.missingSkills,
+      recommendedBulletIds: fit.recommendedBullets,
+      analyzedAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: applicationTailoring.applicationId,
+      set: {
+        matchScore: fit.matchScore,
+        extractedKeywords: fit.extractedKeywords,
+        matchedSkills: fit.matchedSkills,
+        missingSkills: fit.missingSkills,
+        recommendedBulletIds: fit.recommendedBullets,
+        analyzedAt: now,
+        updatedAt: now,
+      },
+      setWhere: eq(applicationTailoring.userId, userId),
+    })
+    .returning();
+
+  return saved;
+}
+
 /**
- * Evaluates how well the authenticated user's master career profile fits the specified job application.
+ * Evaluates and persists how well the authenticated user's master career profile fits
+ * the specified job application. Preserves existing manual draft edits on re-analysis.
  */
 export async function analyzeApplicationFit(
   userId: string,
   applicationId: string,
   deps: MatchingServiceDeps = {},
-): Promise<ApplicationFitReport> {
+): Promise<ApplicationTailoringState> {
+  const db = deps.db ?? defaultDb;
   const generator = deps.generator ?? getDefaultTailoringGenerator();
-  const context = await loadTailoringContext(userId, applicationId, deps);
-  const fit = await generator.analyzeFit(context.input);
+  const context = await loadTailoringContext(userId, applicationId, { db });
 
-  return buildApplicationFitReport(context, generator.providerName, fit);
+  if (!context.hasJobDescription) {
+    throw new ValidationError(
+      "Save a job description snapshot before analyzing job fit.",
+    );
+  }
+
+  const fit = await generator.analyzeFit(context.input);
+  const saved = await upsertPersistedFit(
+    db,
+    userId,
+    context.applicationId,
+    fit,
+    new Date(),
+  );
+
+  const report = buildApplicationFitReport(context, generator.providerName, fit, {
+    analyzedAt: saved.analyzedAt,
+    updatedAt: saved.updatedAt,
+  });
+
+  return {
+    ...report,
+    drafts: extractPersistedDrafts(saved),
+  };
+}
+
+/**
+ * Loads persisted tailoring analysis and drafts for an owned job application.
+ * Returns null if the application has not been analyzed yet.
+ */
+export async function getTailoringForApplication(
+  userId: string,
+  applicationId: string,
+  deps: MatchingServiceDeps = {},
+): Promise<ApplicationTailoringState | null> {
+  const db = deps.db ?? defaultDb;
+  const generator = deps.generator ?? getDefaultTailoringGenerator();
+  const context = await loadTailoringContext(userId, applicationId, { db });
+
+  const [record] = await db
+    .select()
+    .from(applicationTailoring)
+    .where(
+      and(
+        eq(applicationTailoring.applicationId, context.applicationId),
+        eq(applicationTailoring.userId, userId),
+      ),
+    )
+    .limit(1);
+
+  if (!record) {
+    return null;
+  }
+
+  const fit: FitAnalysisResult = {
+    matchScore: record.matchScore,
+    extractedKeywords: record.extractedKeywords,
+    matchedSkills: record.matchedSkills,
+    missingSkills: record.missingSkills,
+    recommendedBullets: record.recommendedBulletIds,
+  };
+
+  const report = buildApplicationFitReport(context, generator.providerName, fit, {
+    analyzedAt: record.analyzedAt,
+    updatedAt: record.updatedAt,
+  });
+
+  return {
+    ...report,
+    drafts: extractPersistedDrafts(record),
+  };
+}
+
+/**
+ * Adds a missing keyword skill to the user's Master Career Profile and immediately
+ * re-computes and persists the updated application fit analysis.
+ */
+export async function promoteMissingSkillToProfile(
+  userId: string,
+  rawInput: PromoteMissingSkillInput,
+  deps: MatchingServiceDeps = {},
+): Promise<ApplicationTailoringState> {
+  const db = deps.db ?? defaultDb;
+  const input = parseWithSchema(promoteMissingSkillSchema, rawInput);
+
+  await assertApplicationOwned(db, userId, input.applicationId);
+
+  const canonicalName = normalizeSkillName(input.skillName);
+  await addSkills(
+    userId,
+    {
+      names: [canonicalName],
+      category: input.category,
+      proficiency: input.proficiency,
+    },
+    { db },
+  );
+
+  return analyzeApplicationFit(userId, input.applicationId, deps);
 }

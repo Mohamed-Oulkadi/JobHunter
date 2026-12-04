@@ -124,10 +124,44 @@ export type TableSortKey =
   | "companyName"
   | "roleTitle"
   | "status"
+  | "matchScore"
   | "priorityRating"
   | "appliedDate"
   | "nextFollowUpDate"
   | "updatedAt";
+
+export function getMatchScoreMeta(score: number): {
+  label: string;
+  compactLabel: string;
+  badgeClass: string;
+  barClass: string;
+} {
+  if (score >= 75) {
+    return {
+      label: `${score}% Match`,
+      compactLabel: `${score}%`,
+      badgeClass:
+        "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300",
+      barClass: "bg-emerald-500",
+    };
+  }
+  if (score >= 45) {
+    return {
+      label: `${score}% Match`,
+      compactLabel: `${score}%`,
+      badgeClass:
+        "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300",
+      barClass: "bg-amber-500",
+    };
+  }
+  return {
+    label: `${score}% Match`,
+    compactLabel: `${score}%`,
+    badgeClass:
+      "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300",
+    barClass: "bg-rose-500",
+  };
+}
 
 export type SortDirection = "asc" | "desc";
 
@@ -250,13 +284,13 @@ export function getApplicationWarning(
 /**
  * Applies client-side toolbar filters consistently across Kanban and Table views.
  */
-export function filterApplications(
-  applications: JobApplication[],
+export function filterApplications<T extends JobApplication>(
+  applications: T[],
   filters: Pick<
     WorkspaceFilters,
     "q" | "status" | "workMode" | "minPriority" | "showClosed"
   >,
-): JobApplication[] {
+): T[] {
   const query = filters.q.trim().toLowerCase();
 
   return applications.filter((app) => {
@@ -308,11 +342,13 @@ function compareNullableStrings(
 /**
  * Sorts applications for Table View while keeping null dates last.
  */
-export function sortApplicationsForTable(
-  applications: JobApplication[],
+export function sortApplicationsForTable<
+  T extends JobApplication & { matchScore?: number | null },
+>(
+  applications: T[],
   sortBy: TableSortKey,
   sortOrder: SortDirection,
-): JobApplication[] {
+): T[] {
   const copy = [...applications];
   const factor = sortOrder === "asc" ? 1 : -1;
 
@@ -334,6 +370,15 @@ export function sortApplicationsForTable(
           (STATUS_META[a.status].orderRank - STATUS_META[b.status].orderRank) *
           factor;
         break;
+      case "matchScore": {
+        const aScore = a.matchScore ?? null;
+        const bScore = b.matchScore ?? null;
+        if (aScore === null && bScore === null) break;
+        if (aScore === null) return 1;
+        if (bScore === null) return -1;
+        cmp = (aScore - bScore) * factor;
+        break;
+      }
       case "priorityRating":
         cmp = (a.priorityRating - b.priorityRating) * factor;
         break;

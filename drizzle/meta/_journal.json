@@ -22,6 +22,13 @@
       "when": 1796333938061,
       "tag": "0002_lovely_calypso",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796392185523,
+      "tag": "0003_rainy_stephen_strange",
+      "breakpoints": true
     }
   ]
 }

@@ -42,6 +42,7 @@ export const TECH_DICTIONARY: Readonly<Record<string, readonly string[]>> = {
   Git: ["git"],
   Vitest: ["vitest"],
   Playwright: ["playwright"],
+  Agile: ["agile", "scrum"],
 };
 
 const ALIAS_TO_CANONICAL = new Map<string, string>();

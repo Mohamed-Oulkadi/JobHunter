@@ -12,11 +12,13 @@ import {
   profileSkills,
 } from "./profile";
 import { apiKeys } from "./api-keys";
+import { applicationTailoring } from "./tailoring";
 
 export * from "./auth";
 export * from "./applications";
 export * from "./profile";
 export * from "./api-keys";
+export * from "./tailoring";
 
 export const userRelations = relations(user, ({ one, many }) => ({
   sessions: many(session),
@@ -24,6 +26,7 @@ export const userRelations = relations(user, ({ one, many }) => ({
   jobApplications: many(jobApplications),
   documents: many(documents),
   apiKeys: many(apiKeys),
+  applicationTailorings: many(applicationTailoring),
   careerProfile: one(careerProfiles, {
     fields: [user.id],
     references: [careerProfiles.userId],
@@ -53,6 +56,10 @@ export const jobApplicationsRelations = relations(jobApplications, ({ one, many 
   }),
   events: many(applicationEvents),
   applicationDocuments: many(applicationDocuments),
+  tailoring: one(applicationTailoring, {
+    fields: [jobApplications.id],
+    references: [applicationTailoring.applicationId],
+  }),
 }));
 
 export const applicationEventsRelations = relations(applicationEvents, ({ one }) => ({
@@ -108,5 +115,19 @@ export const apiKeysRelations = relations(apiKeys, ({ one }) => ({
     references: [user.id],
   }),
 }));
+
+export const applicationTailoringRelations = relations(
+  applicationTailoring,
+  ({ one }) => ({
+    application: one(jobApplications, {
+      fields: [applicationTailoring.applicationId],
+      references: [jobApplications.id],
+    }),
+    user: one(user, {
+      fields: [applicationTailoring.userId],
+      references: [user.id],
+    }),
+  }),
+);
 
 export { verification };

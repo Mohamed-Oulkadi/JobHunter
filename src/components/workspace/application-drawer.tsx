@@ -31,14 +31,14 @@ import {
   ALL_PIPELINE_STATUSES,
   STATUS_META,
   WORK_MODE_META,
+  getMatchScoreMeta,
 } from "@/lib/workspace/constants";
-import type { ApplicationDetail } from "@/server/services/application.service";
-import type { DocumentWithUsage } from "@/server/services/document.service";
 import type {
-  ApplicationFitReport,
-  TailoringDraftPackage,
-} from "@/server/services";
-import type { DraftsResult } from "@/server/tailoring";
+  ApplicationDetail,
+  JobApplicationListItem,
+} from "@/server/services/application.service";
+import type { DocumentWithUsage } from "@/server/services/document.service";
+import type { ApplicationTailoringState } from "@/server/services/matching.service";
 import { DocumentsTab } from "./drawer/documents-tab";
 import { NotesTab } from "./drawer/notes-tab";
 import { OverviewTab } from "./drawer/overview-tab";
@@ -56,12 +56,13 @@ interface ApplicationDrawerProps {
   selectedAppId: string | null;
   resolvedAppId: string | null;
   applicationDetail: ApplicationDetail | null;
-  applicationFit: ApplicationFitReport | null;
-  fallbackApplication: JobApplication | null;
+  applicationFit: ApplicationTailoringState | null;
+  fallbackApplication: JobApplicationListItem | null;
   allDocuments: DocumentWithUsage[];
   todayIso: string;
   onClose: () => void;
   onApplicationUpdated: (updated: JobApplication) => void;
+  onMatchScoreUpdated: (applicationId: string, matchScore: number) => void;
   onApplicationDeleted: (applicationId: string) => void;
 }
 
@@ -69,13 +70,14 @@ interface ApplicationDrawerBodyProps {
   selectedAppId: string;
   resolvedAppId: string | null;
   applicationDetail: ApplicationDetail | null;
-  applicationFit: ApplicationFitReport | null;
-  fallbackApplication: JobApplication | null;
+  applicationFit: ApplicationTailoringState | null;
+  fallbackApplication: JobApplicationListItem | null;
   allDocuments: DocumentWithUsage[];
   todayIso: string;
   onClose: () => void;
   onRequestDelete: (target: JobApplication) => void;
   onApplicationUpdated: (updated: JobApplication) => void;
+  onMatchScoreUpdated: (applicationId: string, matchScore: number) => void;
 }
 
 function ApplicationDrawerBody({
@@ -89,17 +91,15 @@ function ApplicationDrawerBody({
   onClose,
   onRequestDelete,
   onApplicationUpdated,
+  onMatchScoreUpdated,
 }: ApplicationDrawerBodyProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<DrawerTabKey>("overview");
   const [statusUpdating, setStatusUpdating] = useState(false);
-  const [manualFitOverride, setManualFitOverride] = useState<{
-    baseRef: ApplicationFitReport | null;
-    report: ApplicationFitReport;
+  const [manualTailoringOverride, setManualTailoringOverride] = useState<{
+    baseRef: ApplicationTailoringState | null;
+    state: ApplicationTailoringState;
   } | null>(null);
-  const [generatedDrafts, setGeneratedDrafts] = useState<DraftsResult | null>(
-    null,
-  );
 
   const isSynced =
     resolvedAppId === selectedAppId &&
@@ -108,14 +108,19 @@ function ApplicationDrawerBody({
 
   const isLoading = resolvedAppId !== selectedAppId;
   const headerSummary = isSynced ? applicationDetail : fallbackApplication;
-  const propFitReport =
+  const propTailoringState =
     isSynced && applicationFit?.applicationId === applicationDetail.id
       ? applicationFit
       : null;
-  const effectiveFitReport =
-    manualFitOverride && manualFitOverride.baseRef === applicationFit
-      ? manualFitOverride.report
-      : propFitReport;
+  const effectiveTailoring =
+    manualTailoringOverride && manualTailoringOverride.baseRef === applicationFit
+      ? manualTailoringOverride.state
+      : propTailoringState;
+
+  const displayMatchScore =
+    effectiveTailoring?.fit.matchScore ?? headerSummary?.matchScore ?? null;
+  const headerScoreMeta =
+    displayMatchScore !== null ? getMatchScoreMeta(displayMatchScore) : null;
 
   async function handleQuickStatusChange(nextStatus: ApplicationStatus) {
     if (!headerSummary || nextStatus === headerSummary.status) return;
@@ -159,6 +164,15 @@ function ApplicationDrawerBody({
                 >
                   {WORK_MODE_META[headerSummary.workMode].label}
                 </Badge>
+                {headerScoreMeta ? (
+                  <Badge
+                    variant="outline"
+                    data-testid="drawer-match-score"
+                    className={headerScoreMeta.badgeClass}
+                  >
+                    {headerScoreMeta.label}
+                  </Badge>
+                ) : null}
               </div>
               <SheetDescription className="truncate">
                 {headerSummary.roleTitle}
@@ -215,9 +229,7 @@ function ApplicationDrawerBody({
                 </TabsTrigger>
                 <TabsTrigger value="tailoring">
                   Fit &amp; Tailoring
-                  {effectiveFitReport?.hasJobDescription
-                    ? ` (${effectiveFitReport.fit.matchScore}%)`
-                    : ""}
+                  {displayMatchScore !== null ? ` (${displayMatchScore}%)` : ""}
                 </TabsTrigger>
                 <TabsTrigger value="timeline">
                   Timeline ({applicationDetail.events.length})
@@ -234,27 +246,29 @@ function ApplicationDrawerBody({
                 <OverviewTab
                   key={`${applicationDetail.id}-${String(applicationDetail.updatedAt)}`}
                   application={applicationDetail}
-                  matchedKeywords={effectiveFitReport?.fit.matchedSkills ?? []}
+                  matchedKeywords={effectiveTailoring?.fit.matchedSkills ?? []}
                   onApplicationUpdated={onApplicationUpdated}
                 />
               </TabsContent>
               <TabsContent value="tailoring">
                 <TailoringTab
+                  key={applicationDetail.id}
                   applicationId={applicationDetail.id}
-                  fitReport={effectiveFitReport}
-                  drafts={generatedDrafts}
-                  onFitReportUpdated={(report) =>
-                    setManualFitOverride({
+                  hasJobDescription={Boolean(
+                    applicationDetail.jobDescriptionSnapshot?.trim(),
+                  )}
+                  tailoring={effectiveTailoring}
+                  onJumpToOverview={() => setActiveTab("overview")}
+                  onTailoringUpdated={(nextState) => {
+                    setManualTailoringOverride({
                       baseRef: applicationFit,
-                      report,
-                    })
-                  }
-                  onDraftsGenerated={(pkg: TailoringDraftPackage) => {
-                    setManualFitOverride({
-                      baseRef: applicationFit,
-                      report: pkg,
+                      state: nextState,
                     });
-                    setGeneratedDrafts(pkg.drafts);
+                    onMatchScoreUpdated(
+                      applicationDetail.id,
+                      nextState.fit.matchScore,
+                    );
+                    router.refresh();
                   }}
                 />
               </TabsContent>
@@ -338,6 +352,7 @@ export function ApplicationDrawer({
   todayIso,
   onClose,
   onApplicationUpdated,
+  onMatchScoreUpdated,
   onApplicationDeleted,
 }: ApplicationDrawerProps) {
   const router = useRouter();
@@ -390,6 +405,7 @@ export function ApplicationDrawer({
               onClose={onClose}
               onRequestDelete={setDeleteTarget}
               onApplicationUpdated={onApplicationUpdated}
+              onMatchScoreUpdated={onMatchScoreUpdated}
             />
           ) : (
             <SheetHeader className="sr-only">

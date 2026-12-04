@@ -52,7 +52,7 @@ src/
 ├── db/
 │   ├── index.ts                  # Singleton pg.Pool + Drizzle instance
 │   ├── seed.ts                   # Idempotent development seed script
-│   └── schema/                   # Better Auth & domain Drizzle table definitions (`applications`, `profile`, `api-keys`)
+│   └── schema/                   # Better Auth & domain Drizzle table definitions (`applications`, `profile`, `api-keys`, `tailoring`)
 ├── lib/
 │   ├── action-result.ts          # Typed ActionResult<T>, Zod & AppError formatters
 │   ├── api-response.ts           # Route Handler JSON error mapper + Content-Disposition sanitizer
@@ -86,7 +86,7 @@ src/
 - `account` (`id: text PK`, `account_id`, `provider_id`, `user_id -> user.id CASCADE`, OAuth tokens, `password`, `created_at`, `updated_at`)
 - `verification` (`id: text PK`, `identifier`, `value`, `expires_at`, `created_at`, `updated_at`)
 
-### Domain Tables (`src/db/schema/applications.ts`, `src/db/schema/profile.ts`, `src/db/schema/api-keys.ts`)
+### Domain Tables (`src/db/schema/applications.ts`, `src/db/schema/profile.ts`, `src/db/schema/api-keys.ts`, `src/db/schema/tailoring.ts`)
 - `job_applications` (`id: uuid PK`, `user_id -> user.id CASCADE`, `company_name`, `role_title`, `status`, `work_mode`, `location`, `salary_min`, `salary_max`, `currency`, `job_url`, `job_description_snapshot`, `priority_rating`, `applied_date`, `next_follow_up_date`, `notes`, `board_order`, `created_at`, `updated_at`)
   - Indexes: `user_id`, `status`, composite `(user_id, status, board_order)`
 - `application_events` (`id: uuid PK`, `application_id -> job_applications.id CASCADE`, `event_type`, `title`, `details`, `event_date`, `created_at`)
@@ -102,6 +102,8 @@ src/
   - Indexes: `user_id`, functional unique `(user_id, lower(name))`
 - `api_keys` (`id: uuid PK`, `user_id -> user.id CASCADE`, `name`, `key_prefix`, `key_hash unique`, `last_used_at`, `revoked_at`, `created_at`)
   - Indexes: `user_id`
+- `application_tailoring` (`id: uuid PK`, `application_id unique -> job_applications.id CASCADE`, `user_id -> user.id CASCADE`, `match_score`, `extracted_keywords jsonb`, `matched_skills jsonb`, `missing_skills jsonb`, `recommended_bullet_ids jsonb`, `tailored_summary`, `cover_letter_draft`, `analyzed_at`, `updated_at`)
+  - Indexes: unique `application_id`, `user_id`
 
 ---
 
@@ -147,6 +149,8 @@ src/
 - **Experience Timeline (`profile_experiences`):** Supports `WORK`, `PROJECT`, and `EDUCATION` entries with contiguous `sort_order` maintenance on reorder and delete.
 
 ### Pluggable Tailoring & Keyword Matching Engine (`src/server/tailoring/`, `matching.service.ts`, `tailoring.service.ts`)
-- **Boundary-Safe Canonical Extraction (`src/lib/matching/keyword-extractor.ts`):** Maps lowercase aliases (`postgres`, `k8s`, `asp.net`, `cpp`, `csharp`, `nodejs`) to canonical names (`PostgreSQL`, `Kubernetes`, `.NET`, `C++`, `C#`, `Node.js`) using explicit delimiter lookarounds that avoid `\b` punctuation failures and prose/substring false positives (`JavaScript` != `Java`, `MongoDB` != `Go`, `example.net` != `.NET`).
+- **Boundary-Safe Canonical Extraction (`src/lib/matching/keyword-extractor.ts`):** Maps lowercase aliases (`postgres`, `k8s`, `asp.net`, `cpp`, `csharp`, `nodejs`, `scrum`) to canonical names (`PostgreSQL`, `Kubernetes`, `.NET`, `C++`, `C#`, `Node.js`, `Agile`) using explicit delimiter lookarounds that avoid `\b` punctuation failures and prose/substring false positives (`JavaScript` != `Java`, `MongoDB` != `Go`, `example.net` != `.NET`).
 - **Strategy Boundary (`TailoringGenerator`):** Domain services (`matching.service.ts`, `tailoring.service.ts`) depend strictly on the vendor-neutral `TailoringGenerator` interface, defaulting to the offline `DeterministicTailoringGenerator` (`deterministic-v1`).
-- **Deterministic Fit Scoring (`analyzeFit`):** Combines declared `profile_skills` (`CORE` `1.0`, `FAMILIAR` `0.75`) and `profile_experiences[].skillsUsed` (`0.75`) against extracted JD keywords into a `0–100` `matchScore`, `matchedSkills`/`missingSkills` gap breakdown, ranked `recommendedBullets`, and grounded draft synthesis (`generateDrafts`).
+- **Deterministic Fit Scoring & Persistence (`analyzeApplicationFit`, `getTailoringForApplication`):** Combines declared `profile_skills` (`CORE` `1.0`, `FAMILIAR` `0.75`) and `profile_experiences[].skillsUsed` (`0.75`) against extracted JD keywords into a `0–100` `matchScore`, `matchedSkills`/`missingSkills` gap breakdown, and top ranked `recommendedBullets`, persisting results in `application_tailoring`. Empty `jobDescriptionSnapshot` values throw `ValidationError`; re-analysis preserves manually saved drafts.
+- **Draft Persistence & Skill Promotion (`generateApplicationDrafts`, `saveTailoringDrafts`, `promoteMissingSkillToProfile`):** Synthesizes or persists role-specific `tailoredSummary` and `coverLetterDraft` edits in `application_tailoring`, and allows one-click promotion of missing keywords directly into `profile_skills` with automatic fit score recalculation.
+- **Workspace Integration (`application.service.ts`):** `listApplications` and `getApplicationById` left-join `application_tailoring` to project nullable `matchScore` onto Kanban cards, sortable Table View (`Match %` with `NULLS LAST`), and the Application Drawer header.

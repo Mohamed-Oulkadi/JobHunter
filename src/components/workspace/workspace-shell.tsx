@@ -10,10 +10,14 @@ import {
   type JobApplication,
   type WorkMode,
 } from "@/db/schema";
-import type { DashboardMetrics } from "@/server/services/metrics.service";
-import type { ApplicationDetail } from "@/server/services/application.service";
+import type {
+  ActionableFollowUpItem,
+  ApplicationDetail,
+  JobApplicationListItem,
+} from "@/server/services/application.service";
 import type { DocumentWithUsage } from "@/server/services/document.service";
-import type { ApplicationFitReport } from "@/server/services/matching.service";
+import type { ApplicationTailoringState } from "@/server/services/matching.service";
+import type { DashboardMetrics } from "@/server/services/metrics.service";
 import {
   filterApplications,
   getVisibleKanbanStatuses,
@@ -26,12 +30,9 @@ import {
 import {
   reorderApplicationsAction,
   updateApplicationStatusAction,
-} from "@/app/(workspace)/actions";
-import {
   logFollowUpAction,
   markGhostedAction,
 } from "@/app/(workspace)/actions";
-import type { ActionableFollowUpItem } from "@/server/services/application.service";
 import { FollowUpQueue } from "@/components/workspace/follow-up-queue";
 import { KpiBar } from "@/components/workspace/kpi-bar";
 import { WorkspaceToolbar } from "@/components/workspace/workspace-toolbar";
@@ -49,6 +50,7 @@ const VALID_SORT_KEYS = new Set<TableSortKey>([
   "companyName",
   "roleTitle",
   "status",
+  "matchScore",
   "priorityRating",
   "appliedDate",
   "nextFollowUpDate",
@@ -109,14 +111,14 @@ function parseFiltersFromSearchParams(
 }
 
 interface WorkspaceShellProps {
-  initialApplications: JobApplication[];
+  initialApplications: JobApplicationListItem[];
   metrics: DashboardMetrics;
   actionableFollowUps: ActionableFollowUpItem[];
   todayIso: string;
   referenceNowMs: number;
   resolvedAppId: string | null;
   selectedApplication: ApplicationDetail | null;
-  selectedApplicationFit: ApplicationFitReport | null;
+  selectedApplicationFit: ApplicationTailoringState | null;
   userDocuments: DocumentWithUsage[];
 }
 
@@ -145,9 +147,9 @@ export function WorkspaceShell({
 
   // Optimistic applications state synced cleanly from RSC props when idle
   const [applications, setApplications] =
-    useState<JobApplication[]>(initialApplications);
+    useState<JobApplicationListItem[]>(initialApplications);
   const [syncedSource, setSyncedSource] =
-    useState<JobApplication[]>(initialApplications);
+    useState<JobApplicationListItem[]>(initialApplications);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [pendingMutationCount, setPendingMutationCount] = useState(0);
 
@@ -304,7 +306,8 @@ export function WorkspaceShell({
           const defaultOrder: SortDirection =
             column === "updatedAt" ||
             column === "appliedDate" ||
-            column === "priorityRating"
+            column === "priorityRating" ||
+            column === "matchScore"
               ? "desc"
               : "asc";
           params.set("sortBy", column);
@@ -336,14 +339,29 @@ export function WorkspaceShell({
   }, []);
 
   const handleCreated = useCallback((created: JobApplication) => {
-    setApplications((prev) => [...prev, created]);
+    setApplications((prev) => [...prev, { ...created, matchScore: null }]);
   }, []);
 
   const handleApplicationUpdated = useCallback((updated: JobApplication) => {
     setApplications((prev) =>
-      prev.map((item) => (item.id === updated.id ? updated : item)),
+      prev.map((item) =>
+        item.id === updated.id
+          ? { ...updated, matchScore: item.matchScore }
+          : item,
+      ),
     );
   }, []);
+
+  const handleMatchScoreUpdated = useCallback(
+    (applicationId: string, matchScore: number) => {
+      setApplications((prev) =>
+        prev.map((item) =>
+          item.id === applicationId ? { ...item, matchScore } : item,
+        ),
+      );
+    },
+    [],
+  );
 
   const handleApplicationDeleted = useCallback((applicationId: string) => {
     setApplications((prev) => prev.filter((item) => item.id !== applicationId));
@@ -467,7 +485,9 @@ export function WorkspaceShell({
       }
       setApplications((prev) =>
         prev.map((app) =>
-          app.id === result.data.application.id ? result.data.application : app,
+          app.id === result.data.application.id
+            ? { ...result.data.application, matchScore: app.matchScore }
+            : app,
         ),
       );
       toast.success(
@@ -487,7 +507,9 @@ export function WorkspaceShell({
       }
       setApplications((prev) =>
         prev.map((app) =>
-          app.id === result.data.application.id ? result.data.application : app,
+          app.id === result.data.application.id
+            ? { ...result.data.application, matchScore: app.matchScore }
+            : app,
         ),
       );
       toast.success(
@@ -579,6 +601,7 @@ export function WorkspaceShell({
         todayIso={todayIso}
         onClose={handleCloseDrawer}
         onApplicationUpdated={handleApplicationUpdated}
+        onMatchScoreUpdated={handleMatchScoreUpdated}
         onApplicationDeleted={handleApplicationDeleted}
       />
     </div>

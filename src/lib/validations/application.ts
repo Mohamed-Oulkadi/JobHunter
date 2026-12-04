@@ -86,6 +86,7 @@ export const applicationSortBySchema = z.enum([
   "appliedDate",
   "nextFollowUpDate",
   "priorityRating",
+  "matchScore",
   "companyName",
   "roleTitle",
   "status",

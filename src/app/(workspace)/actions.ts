@@ -43,12 +43,20 @@ import {
 } from "@/server/services/event.service";
 import {
   analyzeApplicationFit,
-  type ApplicationFitReport,
+  promoteMissingSkillToProfile,
+  type ApplicationTailoringState,
 } from "@/server/services/matching.service";
 import {
   generateApplicationDrafts,
+  saveTailoringDrafts,
   type TailoringDraftPackage,
 } from "@/server/services/tailoring.service";
+import {
+  promoteMissingSkillSchema,
+  saveTailoringDraftsSchema,
+  type PromoteMissingSkillInput,
+  type SaveTailoringDraftsInput,
+} from "@/lib/validations/tailoring.schema";
 
 export type { ActionResult };
 
@@ -334,11 +342,12 @@ export async function markGhostedAction(
 }
 
 /**
- * Analyzes skill match, keyword gaps, and top experience bullets for an owned application.
+ * Analyzes skill match, keyword gaps, and top experience bullets for an owned application,
+ * persisting the analysis into application_tailoring.
  */
 export async function analyzeApplicationFitAction(
   applicationId: string,
-): Promise<ActionResult<ApplicationFitReport>> {
+): Promise<ActionResult<ApplicationTailoringState>> {
   const session = await requireSession();
   const parsedId = uuidSchema.safeParse(applicationId);
 
@@ -348,6 +357,7 @@ export async function analyzeApplicationFitAction(
 
   try {
     const report = await analyzeApplicationFit(session.user.id, parsedId.data);
+    revalidatePath("/");
     return { success: true, data: report };
   } catch (error) {
     return handleActionError(error, "workspace/actions");
@@ -355,7 +365,7 @@ export async function analyzeApplicationFitAction(
 }
 
 /**
- * Synthesizes tailored summary and cover letter drafts using the configured TailoringGenerator.
+ * Synthesizes and persists tailored summary and cover letter drafts using the configured TailoringGenerator.
  */
 export async function generateTailoringDraftsAction(
   applicationId: string,
@@ -372,7 +382,63 @@ export async function generateTailoringDraftsAction(
       session.user.id,
       parsedId.data,
     );
+    revalidatePath("/");
     return { success: true, data: result };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Saves manual user edits to an application's tailored summary and cover letter draft.
+ */
+export async function saveTailoringDraftsAction(
+  input: SaveTailoringDraftsInput,
+): Promise<ActionResult<ApplicationTailoringState>> {
+  const session = await requireSession();
+  const parsed = saveTailoringDraftsSchema.safeParse(input);
+
+  if (!parsed.success) {
+    return {
+      success: false,
+      ...formatZodFailure(parsed.error),
+    };
+  }
+
+  try {
+    const saved = await saveTailoringDrafts(session.user.id, parsed.data);
+    revalidatePath("/");
+    return { success: true, data: saved };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Promotes a missing job keyword directly into the user's Master Career Profile
+ * and refreshes the application's persisted fit score.
+ */
+export async function promoteMissingSkillAction(
+  input: PromoteMissingSkillInput,
+): Promise<ActionResult<ApplicationTailoringState>> {
+  const session = await requireSession();
+  const parsed = promoteMissingSkillSchema.safeParse(input);
+
+  if (!parsed.success) {
+    return {
+      success: false,
+      ...formatZodFailure(parsed.error),
+    };
+  }
+
+  try {
+    const updated = await promoteMissingSkillToProfile(
+      session.user.id,
+      parsed.data,
+    );
+    revalidatePath("/");
+    revalidatePath("/profile");
+    return { success: true, data: updated };
   } catch (error) {
     return handleActionError(error, "workspace/actions");
   }

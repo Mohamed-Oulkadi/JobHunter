@@ -3,6 +3,7 @@ import {
   asc,
   desc,
   eq,
+  getTableColumns,
   gte,
   ilike,
   inArray,
@@ -17,6 +18,7 @@ import { db as defaultDb, type DbClient } from "@/db";
 import {
   applicationDocuments,
   applicationEvents,
+  applicationTailoring,
   documents,
   jobApplications,
   type ApplicationEvent,
@@ -59,7 +61,11 @@ export interface FollowUpMutationResult {
   event: ApplicationEvent | null;
 }
 
-export type ApplicationDetail = JobApplication & {
+export type JobApplicationListItem = JobApplication & {
+  matchScore: number | null;
+};
+
+export type ApplicationDetail = JobApplicationListItem & {
   events: ApplicationEvent[];
   documents: DocumentRecord[];
 };
@@ -91,10 +97,24 @@ const SORT_COLUMNS = {
   appliedDate: jobApplications.appliedDate,
   nextFollowUpDate: jobApplications.nextFollowUpDate,
   priorityRating: jobApplications.priorityRating,
+  matchScore: applicationTailoring.matchScore,
   companyName: jobApplications.companyName,
   roleTitle: jobApplications.roleTitle,
   status: jobApplications.status,
 } as const;
+
+function buildPrimaryOrder(
+  sortBy: keyof typeof SORT_COLUMNS,
+  sortOrder: "asc" | "desc",
+): SQL {
+  if (sortBy === "matchScore") {
+    return sortOrder === "desc"
+      ? sql`${applicationTailoring.matchScore} DESC NULLS LAST`
+      : sql`${applicationTailoring.matchScore} ASC NULLS LAST`;
+  }
+  const sortColumn = SORT_COLUMNS[sortBy];
+  return sortOrder === "desc" ? desc(sortColumn) : asc(sortColumn);
+}
 
 function escapeLikePattern(term: string): string {
   return term.replace(/[\\%_]/g, "\\$&");
@@ -177,29 +197,39 @@ function buildFilterConditions(
 }
 
 /**
- * Lists job applications owned by the verified user with optional filtering and sorting.
+ * Lists job applications owned by the verified user with optional filtering, sorting,
+ * and persisted fit score projection.
  */
 export async function listApplications(
   userId: string,
   rawFilters: ApplicationFilterInput = {},
   deps: ServiceDeps = {},
-): Promise<JobApplication[]> {
+): Promise<JobApplicationListItem[]> {
   const db = deps.db ?? defaultDb;
   const filters = parseWithSchema(applicationFilterSchema, rawFilters);
   const conditions = buildFilterConditions(userId, filters);
-
-  const sortColumn = SORT_COLUMNS[filters.sortBy];
-  const primaryOrder = filters.sortOrder === "desc" ? desc(sortColumn) : asc(sortColumn);
+  const primaryOrder = buildPrimaryOrder(filters.sortBy, filters.sortOrder);
 
   return db
-    .select()
+    .select({
+      ...getTableColumns(jobApplications),
+      matchScore: applicationTailoring.matchScore,
+    })
     .from(jobApplications)
+    .leftJoin(
+      applicationTailoring,
+      and(
+        eq(applicationTailoring.applicationId, jobApplications.id),
+        eq(applicationTailoring.userId, userId),
+      ),
+    )
     .where(and(...conditions))
     .orderBy(primaryOrder, desc(jobApplications.updatedAt));
 }
 
 /**
- * Retrieves a single job application with its timeline events and linked documents.
+ * Retrieves a single job application with its persisted match score, timeline events,
+ * and linked documents.
  */
 export async function getApplicationById(
   userId: string,
@@ -210,8 +240,18 @@ export async function getApplicationById(
   const validId = parseWithSchema(uuidSchema, applicationId);
 
   const [application] = await db
-    .select()
+    .select({
+      ...getTableColumns(jobApplications),
+      matchScore: applicationTailoring.matchScore,
+    })
     .from(jobApplications)
+    .leftJoin(
+      applicationTailoring,
+      and(
+        eq(applicationTailoring.applicationId, jobApplications.id),
+        eq(applicationTailoring.userId, userId),
+      ),
+    )
     .where(and(eq(jobApplications.id, validId), eq(jobApplications.userId, userId)))
     .limit(1);
 

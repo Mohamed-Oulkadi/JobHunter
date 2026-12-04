@@ -3,17 +3,18 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AlertTriangle, Calendar, GripVertical, MapPin, Star } from "lucide-react";
-import type { JobApplication } from "@/db/schema";
 import {
   WORK_MODE_META,
   formatIsoCalendarDate,
   getApplicationWarning,
+  getMatchScoreMeta,
 } from "@/lib/workspace/constants";
+import type { JobApplicationListItem } from "@/server/services/application.service";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 
 interface ApplicationCardVisualProps {
-  application: JobApplication;
+  application: JobApplicationListItem;
   todayIso: string;
   referenceNowMs: number;
   isSelected?: boolean;
@@ -48,13 +49,17 @@ function CardBodyDetails({
   todayIso,
   referenceNowMs,
 }: {
-  application: JobApplication;
+  application: JobApplicationListItem;
   todayIso: string;
   referenceNowMs: number;
 }) {
   const workModeMeta = WORK_MODE_META[application.workMode];
   const appliedLabel = formatIsoCalendarDate(application.appliedDate);
   const warning = getApplicationWarning(application, todayIso, referenceNowMs);
+  const scoreMeta =
+    application.matchScore !== null
+      ? getMatchScoreMeta(application.matchScore)
+      : null;
 
   return (
     <>
@@ -65,6 +70,15 @@ function CardBodyDetails({
         >
           {workModeMeta.label}
         </Badge>
+        {scoreMeta ? (
+          <Badge
+            variant="outline"
+            data-testid={`card-match-score-${application.id}`}
+            className={cn("px-1.5 py-0 text-[11px] tabular-nums", scoreMeta.badgeClass)}
+          >
+            {scoreMeta.compactLabel} fit
+          </Badge>
+        ) : null}
         {application.location ? (
           <span className="inline-flex max-w-full items-center gap-1 truncate text-[11px] text-muted-foreground">
             <MapPin className="size-3 shrink-0" />
@@ -125,7 +139,7 @@ export function ApplicationCardOverlay({
 }
 
 interface ApplicationCardProps {
-  application: JobApplication;
+  application: JobApplicationListItem;
   todayIso: string;
   referenceNowMs: number;
   isSelected: boolean;
