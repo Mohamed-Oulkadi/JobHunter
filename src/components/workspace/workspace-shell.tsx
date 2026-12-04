@@ -13,6 +13,7 @@ import {
 import type { DashboardMetrics } from "@/server/services/metrics.service";
 import type { ApplicationDetail } from "@/server/services/application.service";
 import type { DocumentWithUsage } from "@/server/services/document.service";
+import type { ApplicationFitReport } from "@/server/services/matching.service";
 import {
   filterApplications,
   getVisibleKanbanStatuses,
@@ -115,6 +116,7 @@ interface WorkspaceShellProps {
   referenceNowMs: number;
   resolvedAppId: string | null;
   selectedApplication: ApplicationDetail | null;
+  selectedApplicationFit: ApplicationFitReport | null;
   userDocuments: DocumentWithUsage[];
 }
 
@@ -126,6 +128,7 @@ export function WorkspaceShell({
   referenceNowMs,
   resolvedAppId,
   selectedApplication,
+  selectedApplicationFit,
   userDocuments,
 }: WorkspaceShellProps) {
   const [followUpQueueOpen, setFollowUpQueueOpen] = useState(
@@ -570,6 +573,7 @@ export function WorkspaceShell({
         selectedAppId={filters.appId}
         resolvedAppId={resolvedAppId}
         applicationDetail={selectedApplication}
+        applicationFit={selectedApplicationFit}
         fallbackApplication={fallbackSelectedApplication}
         allDocuments={userDocuments}
         todayIso={todayIso}

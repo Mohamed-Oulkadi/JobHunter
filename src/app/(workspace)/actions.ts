@@ -41,6 +41,14 @@ import {
   deleteEvent,
   updateEvent,
 } from "@/server/services/event.service";
+import {
+  analyzeApplicationFit,
+  type ApplicationFitReport,
+} from "@/server/services/matching.service";
+import {
+  generateApplicationDrafts,
+  type TailoringDraftPackage,
+} from "@/server/services/tailoring.service";
 
 export type { ActionResult };
 
@@ -319,6 +327,51 @@ export async function markGhostedAction(
   try {
     const result = await markApplicationGhosted(session.user.id, parsedId.data);
     revalidatePath("/");
+    return { success: true, data: result };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Analyzes skill match, keyword gaps, and top experience bullets for an owned application.
+ */
+export async function analyzeApplicationFitAction(
+  applicationId: string,
+): Promise<ActionResult<ApplicationFitReport>> {
+  const session = await requireSession();
+  const parsedId = uuidSchema.safeParse(applicationId);
+
+  if (!parsedId.success) {
+    return { success: false, error: "Invalid application ID." };
+  }
+
+  try {
+    const report = await analyzeApplicationFit(session.user.id, parsedId.data);
+    return { success: true, data: report };
+  } catch (error) {
+    return handleActionError(error, "workspace/actions");
+  }
+}
+
+/**
+ * Synthesizes tailored summary and cover letter drafts using the configured TailoringGenerator.
+ */
+export async function generateTailoringDraftsAction(
+  applicationId: string,
+): Promise<ActionResult<TailoringDraftPackage>> {
+  const session = await requireSession();
+  const parsedId = uuidSchema.safeParse(applicationId);
+
+  if (!parsedId.success) {
+    return { success: false, error: "Invalid application ID." };
+  }
+
+  try {
+    const result = await generateApplicationDrafts(
+      session.user.id,
+      parsedId.data,
+    );
     return { success: true, data: result };
   } catch (error) {
     return handleActionError(error, "workspace/actions");

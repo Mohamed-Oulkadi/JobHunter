@@ -34,17 +34,29 @@ import {
 } from "@/lib/workspace/constants";
 import type { ApplicationDetail } from "@/server/services/application.service";
 import type { DocumentWithUsage } from "@/server/services/document.service";
+import type {
+  ApplicationFitReport,
+  TailoringDraftPackage,
+} from "@/server/services";
+import type { DraftsResult } from "@/server/tailoring";
 import { DocumentsTab } from "./drawer/documents-tab";
 import { NotesTab } from "./drawer/notes-tab";
 import { OverviewTab } from "./drawer/overview-tab";
+import { TailoringTab } from "./drawer/tailoring-tab";
 import { TimelineTab } from "./drawer/timeline-tab";
 
-export type DrawerTabKey = "overview" | "timeline" | "documents" | "notes";
+export type DrawerTabKey =
+  | "overview"
+  | "tailoring"
+  | "timeline"
+  | "documents"
+  | "notes";
 
 interface ApplicationDrawerProps {
   selectedAppId: string | null;
   resolvedAppId: string | null;
   applicationDetail: ApplicationDetail | null;
+  applicationFit: ApplicationFitReport | null;
   fallbackApplication: JobApplication | null;
   allDocuments: DocumentWithUsage[];
   todayIso: string;
@@ -57,6 +69,7 @@ interface ApplicationDrawerBodyProps {
   selectedAppId: string;
   resolvedAppId: string | null;
   applicationDetail: ApplicationDetail | null;
+  applicationFit: ApplicationFitReport | null;
   fallbackApplication: JobApplication | null;
   allDocuments: DocumentWithUsage[];
   todayIso: string;
@@ -69,6 +82,7 @@ function ApplicationDrawerBody({
   selectedAppId,
   resolvedAppId,
   applicationDetail,
+  applicationFit,
   fallbackApplication,
   allDocuments,
   todayIso,
@@ -79,6 +93,13 @@ function ApplicationDrawerBody({
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<DrawerTabKey>("overview");
   const [statusUpdating, setStatusUpdating] = useState(false);
+  const [manualFitOverride, setManualFitOverride] = useState<{
+    baseRef: ApplicationFitReport | null;
+    report: ApplicationFitReport;
+  } | null>(null);
+  const [generatedDrafts, setGeneratedDrafts] = useState<DraftsResult | null>(
+    null,
+  );
 
   const isSynced =
     resolvedAppId === selectedAppId &&
@@ -87,6 +108,14 @@ function ApplicationDrawerBody({
 
   const isLoading = resolvedAppId !== selectedAppId;
   const headerSummary = isSynced ? applicationDetail : fallbackApplication;
+  const propFitReport =
+    isSynced && applicationFit?.applicationId === applicationDetail.id
+      ? applicationFit
+      : null;
+  const effectiveFitReport =
+    manualFitOverride && manualFitOverride.baseRef === applicationFit
+      ? manualFitOverride.report
+      : propFitReport;
 
   async function handleQuickStatusChange(nextStatus: ApplicationStatus) {
     if (!headerSummary || nextStatus === headerSummary.status) return;
@@ -184,6 +213,12 @@ function ApplicationDrawerBody({
                 <TabsTrigger value="overview">
                   Overview &amp; Job Snapshot
                 </TabsTrigger>
+                <TabsTrigger value="tailoring">
+                  Fit &amp; Tailoring
+                  {effectiveFitReport?.hasJobDescription
+                    ? ` (${effectiveFitReport.fit.matchScore}%)`
+                    : ""}
+                </TabsTrigger>
                 <TabsTrigger value="timeline">
                   Timeline ({applicationDetail.events.length})
                 </TabsTrigger>
@@ -199,7 +234,28 @@ function ApplicationDrawerBody({
                 <OverviewTab
                   key={`${applicationDetail.id}-${String(applicationDetail.updatedAt)}`}
                   application={applicationDetail}
+                  matchedKeywords={effectiveFitReport?.fit.matchedSkills ?? []}
                   onApplicationUpdated={onApplicationUpdated}
+                />
+              </TabsContent>
+              <TabsContent value="tailoring">
+                <TailoringTab
+                  applicationId={applicationDetail.id}
+                  fitReport={effectiveFitReport}
+                  drafts={generatedDrafts}
+                  onFitReportUpdated={(report) =>
+                    setManualFitOverride({
+                      baseRef: applicationFit,
+                      report,
+                    })
+                  }
+                  onDraftsGenerated={(pkg: TailoringDraftPackage) => {
+                    setManualFitOverride({
+                      baseRef: applicationFit,
+                      report: pkg,
+                    });
+                    setGeneratedDrafts(pkg.drafts);
+                  }}
                 />
               </TabsContent>
               <TabsContent value="timeline">
@@ -276,6 +332,7 @@ export function ApplicationDrawer({
   selectedAppId,
   resolvedAppId,
   applicationDetail,
+  applicationFit,
   fallbackApplication,
   allDocuments,
   todayIso,
@@ -326,6 +383,7 @@ export function ApplicationDrawer({
               selectedAppId={selectedAppId}
               resolvedAppId={resolvedAppId}
               applicationDetail={applicationDetail}
+              applicationFit={applicationFit}
               fallbackApplication={fallbackApplication}
               allDocuments={allDocuments}
               todayIso={todayIso}

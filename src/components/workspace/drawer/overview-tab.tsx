@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ExternalLink, Eye, Loader2, Pencil, Save } from "lucide-react";
+import { ExternalLink, Eye, Loader2, Pencil, Save, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 import { updateApplicationAction } from "@/app/(workspace)/actions";
+import { HighlightedText } from "@/components/matching/highlighted-text";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -31,6 +32,7 @@ import {
 
 interface OverviewTabProps {
   application: JobApplication;
+  matchedKeywords?: string[];
   onApplicationUpdated: (updated: JobApplication) => void;
 }
 
@@ -41,6 +43,7 @@ function isSafeHttpUrl(url: string): boolean {
 
 export function OverviewTab({
   application,
+  matchedKeywords = [],
   onApplicationUpdated,
 }: OverviewTabProps) {
   const router = useRouter();
@@ -72,6 +75,7 @@ export function OverviewTab({
   const [snapshotMode, setSnapshotMode] = useState<"view" | "edit">(
     application.jobDescriptionSnapshot ? "view" : "edit",
   );
+  const [highlightMatches, setHighlightMatches] = useState(true);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -363,37 +367,57 @@ export function OverviewTab({
               Archived posting text stays preserved even if the external listing goes offline.
             </p>
           </div>
-          <div
-            role="group"
-            aria-label="Snapshot mode"
-            className="inline-flex rounded-md border bg-background p-0.5"
-          >
-            <button
-              type="button"
-              aria-pressed={snapshotMode === "view"}
-              onClick={() => setSnapshotMode("view")}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-                snapshotMode === "view"
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+          <div className="flex flex-wrap items-center gap-2">
+            {snapshotMode === "view" &&
+            jobDescriptionSnapshot.trim() &&
+            matchedKeywords.length > 0 ? (
+              <button
+                type="button"
+                aria-pressed={highlightMatches}
+                onClick={() => setHighlightMatches((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors ${
+                  highlightMatches
+                    ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                    : "bg-background text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Sparkles className="size-3" />
+                Matched ({matchedKeywords.length})
+              </button>
+            ) : null}
+
+            <div
+              role="group"
+              aria-label="Snapshot mode"
+              className="inline-flex rounded-md border bg-background p-0.5"
             >
-              <Eye className="size-3.5" />
-              View
-            </button>
-            <button
-              type="button"
-              aria-pressed={snapshotMode === "edit"}
-              onClick={() => setSnapshotMode("edit")}
-              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-                snapshotMode === "edit"
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Pencil className="size-3.5" />
-              Edit
-            </button>
+              <button
+                type="button"
+                aria-pressed={snapshotMode === "view"}
+                onClick={() => setSnapshotMode("view")}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  snapshotMode === "view"
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Eye className="size-3.5" />
+                View
+              </button>
+              <button
+                type="button"
+                aria-pressed={snapshotMode === "edit"}
+                onClick={() => setSnapshotMode("edit")}
+                className={`inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                  snapshotMode === "edit"
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Pencil className="size-3.5" />
+                Edit
+              </button>
+            </div>
           </div>
         </div>
 
@@ -401,7 +425,10 @@ export function OverviewTab({
           <div className="max-h-72 overflow-y-auto rounded-md border bg-background p-3 text-sm leading-relaxed">
             {jobDescriptionSnapshot.trim() ? (
               <p className="whitespace-pre-wrap text-foreground">
-                {jobDescriptionSnapshot}
+                <HighlightedText
+                  text={jobDescriptionSnapshot}
+                  terms={highlightMatches ? matchedKeywords : []}
+                />
               </p>
             ) : (
               <p className="italic text-muted-foreground">

@@ -5,3 +5,5 @@ export * from "./metrics.service";
 export * from "./profile.service";
 export * from "./api-key.service";
 export * from "./job-parser.service";
+export * from "./matching.service";
+export * from "./tailoring.service";

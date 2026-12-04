@@ -7,7 +7,7 @@
 - **Validation:** Zod schemas under `src/lib/validations/`
 - **Storage:** `StorageProvider` abstraction under `src/server/storage/` (`LocalStorageProvider` writing to `./uploads` locally or `/app/uploads` in Docker)
 - **Packaging:** Multi-stage `Dockerfile` (`node:22-alpine`, non-root `nextjs` user) + `docker-compose.yml` (`app` + `postgres` services with persistent volumes)
-- **Testing:** Vitest integration/unit test suite under `src/server/services/__tests__/`
+- **Testing:** Vitest integration/unit test suite under `src/server/services/__tests__/`, `src/server/tailoring/__tests__/`, and `src/lib/matching/__tests__/`
 
 ---
 
@@ -31,7 +31,7 @@ src/
 │   │       └── clip/             # POST/OPTIONS Bearer-key browser bookmarklet clipper (CORS-enabled)
 │   ├── (auth)/                   # Public auth routes (/login, /register)
 │   └── (workspace)/              # Authenticated routes & Server Actions
-│       ├── actions.ts            # Application, timeline event, and follow-up/ghosted Server Actions
+│       ├── actions.ts            # Application, timeline event, follow-up/ghosted, fit analysis, and tailoring draft Server Actions
 │       ├── page.tsx              # Pipeline dashboard (KPI bar, Needs Attention queue, Kanban/Table, Drawer)
 │       ├── documents/
 │       │   ├── actions.ts        # Document rename, delete, attach, detach actions
@@ -45,9 +45,10 @@ src/
 ├── components/
 │   ├── ui/                       # Presentational Radix + Tailwind primitives (Sheet, Dialog, Tabs, etc.)
 │   ├── documents/                # Shared PDF upload form, PDF preview modal, Document Library client
+│   ├── matching/                 # XSS-safe <HighlightedText /> renderer (zero dangerouslySetInnerHTML)
 │   ├── profile/                  # Master Career Profile header, Skills Matrix, Experience & Projects timeline
 │   ├── settings/                 # Personal API Key management & Bookmarklet configurator
-│   └── workspace/                # KPI bar, Needs Attention follow-up queue, toolbar, Kanban board, table, Quick-Create modal, Detail Drawer
+│   └── workspace/                # KPI bar, Needs Attention follow-up queue, toolbar, Kanban board, table, Quick-Create modal, Detail Drawer (with Fit & Tailoring tab)
 ├── db/
 │   ├── index.ts                  # Singleton pg.Pool + Drizzle instance
 │   ├── seed.ts                   # Idempotent development seed script
@@ -61,13 +62,15 @@ src/
 │   ├── auth-client.ts            # Better Auth React client SDK
 │   ├── session.ts                # getOptionalSession(), requireSession(), requireAuthUser()
 │   ├── ingest/bookmarklet.ts     # Client bookmarklet snippet generator
+│   ├── matching/                 # Pure canonical keyword extractor & boundary-safe XSS highlight tokenizer
 │   ├── profile/constants.ts      # Experience entry type & skill category/proficiency UI metadata
 │   ├── workspace/constants.ts    # Status/event/doc metadata, filtering, sorting, CSV URL builders
-│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, `ingest.schema.ts`, etc.)
+│   └── validations/              # Shared Zod input/filter validation schemas (`profile.schema.ts`, `ingest.schema.ts`, `tailoring.schema.ts`, etc.)
 └── server/
     ├── errors.ts                 # Typed domain errors (`NotFoundError`, `ValidationError`, `JobScrapeBlockedError`, `UnauthorizedError`)
     ├── storage/                  # StorageProvider interface + LocalStorageProvider
-    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`, `api-key`, `job-parser`)
+    ├── tailoring/                # Pluggable TailoringGenerator interface + offline DeterministicTailoringGenerator
+    └── services/                 # Pure server-side business logic & user-scoped DB queries (`application`, `event`, `document`, `metrics`, `profile`, `api-key`, `job-parser`, `matching`, `tailoring`)
 ```
 
 **Call Flow Rule:**
@@ -110,6 +113,7 @@ src/
 4. **CSV Export Safety:** `GET /api/applications/export` honors active pipeline filters (`q`, `status`, `workMode`, `minPriority`, `showClosed`) and linked document labels, escaping cells per RFC 4180 and prefixing string values starting with `=`, `+`, `-`, `@`, tab, or CR with `'` (`src/lib/csv.ts`) to prevent spreadsheet formula injection.
 5. **SSRF-Safe Job URL Parsing (`job-parser.service.ts`):** `POST /api/ingest/parse-url` validates URLs with `assertSafePublicUrl()` prior to every network request and redirect hop (`redirect: "manual"`, max 3 hops): only `http:`/`https:` schemes without embedded credentials are permitted, internal hostnames (`localhost`, `*.local`, `*.internal`) are rejected, and all `dns.lookup(..., { all: true })` IPv4/IPv6 results are verified against loopback, RFC 1918, CGNAT, link-local / cloud metadata (`169.254.169.254`), ULA, multicast, and IPv4-mapped IPv6 ranges. Fetches enforce an 8-second timeout and 2 MB body cap.
 6. **Personal API Keys & Scoped CORS Ingestion (`api-key.service.ts`):** Raw tokens (`jtc_live_<64 hex>`) are displayed once upon creation and persisted exclusively as SHA-256 hex digests (`api_keys.key_hash`). Scoped CORS (`Access-Control-Allow-Origin: *`, `POST, OPTIONS`) is restricted solely to `/api/ingest/clip`, which authenticates Bearer tokens via `verifyApiKey()`, normalizes URLs to prevent duplicates (`findDuplicateByUrl`), and creates new roles in `SAVED`.
+7. **XSS-Safe Job Snapshot & Bullet Highlighting (`src/lib/matching/highlight.ts` + `<HighlightedText />`):** Untrusted scraped `job_description_snapshot` text and experience bullets are tokenized into pure text segments and rendered strictly through React text nodes and `<mark>` elements; `dangerouslySetInnerHTML` and raw HTML string assembly are prohibited.
 
 ---
 
@@ -141,3 +145,8 @@ src/
 - **Single Profile Header (`career_profiles`):** One record per `user_id` updated atomically via `ON CONFLICT (user_id)`.
 - **Skill Deduplication (`profile_skills`):** Comma/newline bulk imports deduplicate case-insensitively both within the request and against PostgreSQL via `(user_id, lower(name))` unique index.
 - **Experience Timeline (`profile_experiences`):** Supports `WORK`, `PROJECT`, and `EDUCATION` entries with contiguous `sort_order` maintenance on reorder and delete.
+
+### Pluggable Tailoring & Keyword Matching Engine (`src/server/tailoring/`, `matching.service.ts`, `tailoring.service.ts`)
+- **Boundary-Safe Canonical Extraction (`src/lib/matching/keyword-extractor.ts`):** Maps lowercase aliases (`postgres`, `k8s`, `asp.net`, `cpp`, `csharp`, `nodejs`) to canonical names (`PostgreSQL`, `Kubernetes`, `.NET`, `C++`, `C#`, `Node.js`) using explicit delimiter lookarounds that avoid `\b` punctuation failures and prose/substring false positives (`JavaScript` != `Java`, `MongoDB` != `Go`, `example.net` != `.NET`).
+- **Strategy Boundary (`TailoringGenerator`):** Domain services (`matching.service.ts`, `tailoring.service.ts`) depend strictly on the vendor-neutral `TailoringGenerator` interface, defaulting to the offline `DeterministicTailoringGenerator` (`deterministic-v1`).
+- **Deterministic Fit Scoring (`analyzeFit`):** Combines declared `profile_skills` (`CORE` `1.0`, `FAMILIAR` `0.75`) and `profile_experiences[].skillsUsed` (`0.75`) against extracted JD keywords into a `0–100` `matchScore`, `matchedSkills`/`missingSkills` gap breakdown, ranked `recommendedBullets`, and grounded draft synthesis (`generateDrafts`).

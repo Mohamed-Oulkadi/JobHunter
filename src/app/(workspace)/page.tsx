@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { requireSession } from "@/lib/session";
 import { uuidSchema } from "@/lib/validations/common";
+import { NotFoundError } from "@/server/errors";
 import {
   getActionableFollowUps,
   getApplicationById,
@@ -8,6 +9,7 @@ import {
 } from "@/server/services/application.service";
 import { listDocuments } from "@/server/services/document.service";
 import { currentTimestampMs, todayIsoDate } from "@/server/services/helpers";
+import { analyzeApplicationFit } from "@/server/services/matching.service";
 import { getDashboardMetrics } from "@/server/services/metrics.service";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 
@@ -52,6 +54,7 @@ export default async function WorkspaceHomePage({
     applications,
     userDocuments,
     selectedApplication,
+    selectedApplicationFit,
     actionableFollowUps,
   ] = await Promise.all([
     getDashboardMetrics(session.user.id, todayIso),
@@ -62,6 +65,12 @@ export default async function WorkspaceHomePage({
     listDocuments(session.user.id),
     validAppId
       ? getApplicationById(session.user.id, validAppId)
+      : Promise.resolve(null),
+    validAppId
+      ? analyzeApplicationFit(session.user.id, validAppId).catch((error) => {
+          if (error instanceof NotFoundError) return null;
+          throw error;
+        })
       : Promise.resolve(null),
     getActionableFollowUps(session.user.id, todayIso),
   ]);
@@ -76,6 +85,7 @@ export default async function WorkspaceHomePage({
         referenceNowMs={referenceNowMs}
         resolvedAppId={rawAppId}
         selectedApplication={selectedApplication}
+        selectedApplicationFit={selectedApplicationFit}
         userDocuments={userDocuments}
       />
     </Suspense>
